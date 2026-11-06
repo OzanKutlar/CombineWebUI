@@ -1,6 +1,6 @@
 import { store, getActiveConversation } from './storage.js';
 import { countTokens, updateTokenCount } from './tokens.js';
-import { rebuildMessageContent } from './pruneManual.js';
+import { setModelSourceActive, invalidateFileIndex } from './pruneManual.js';
 import { openPruneDrawer } from './pruneDrawer.js';
 import { createModelAvatar, deriveShortName } from './avatar.js';
 import { migrateLegacyThinking, escapeThinkingTags, getInlineTags } from './reasoning.js';
@@ -20,7 +20,7 @@ import {
 import { switchBranch } from './branchOps.js';
 import { createActionBar, copyTextToClipboard } from './messageActions.js';
 import { extractAllExecutionPayloads, stripExecutionBlocks } from './execution.js';
-import { extractAllPrunePayloads } from './prune.js';
+import { extractAllPrunePayloads, handlePrunePayload, getPruneTargets } from './prune.js';
 import { getSelectItems } from './selectPayload.js';
 import { enhanceCodeBlocks } from './codeblock.js';
 import { getPendingSummary, countPendingAt, requestPruneCommit, formatCountdown } from './pruneCache.js';
@@ -360,27 +360,28 @@ function renderPlainUserMessage(content, msg) {
 }
 
 /**
- * Restores or re-applies pruning across every user message the payload touched.
- * `targetIndices` is the current shape; `userMsgIndex` is the legacy single-
- * message field kept so older persisted threads still toggle correctly.
+ * Turns this card's own prunes on or off. Each reply owns its own source on
+ * the user messages it touched, so another card's prunes are never affected.
+ * A card saved before sources existed registers its source first, honouring
+ * the state the toggle just set.
  */
 function togglePrunedMessages(msg) {
     const active = getActiveConversation();
-    if (!active) return;
+    if (!active || !msg || !msg.pruneInfo) return;
 
-    const indices = Array.isArray(msg.pruneInfo.targetIndices)
-        ? msg.pruneInfo.targetIndices
-        : (msg.pruneInfo.userMsgIndex > -1 ? [msg.pruneInfo.userMsgIndex] : []);
+    const info = msg.pruneInfo;
+    if (typeof info.sourceKey !== 'string' || !info.sourceKey) {
+        handlePrunePayload(msg, active);
+        return;
+    }
 
-    // Flips only the model's set. Rebuilding from the baseline re-applies any
-    // files the user pruned by hand, so this toggle no longer discards them.
-    indices.forEach(idx => {
+    const isActive = info.isPruned === true;
+    let touched = false;
+    getPruneTargets(info).forEach(idx => {
         if (idx < 0 || idx >= active.messages.length) return;
-        const targetUserMsg = active.messages[idx];
-        if (!targetUserMsg) return;
-        targetUserMsg.modelPruneActive = msg.pruneInfo.isPruned === true;
-        rebuildMessageContent(targetUserMsg);
+        if (setModelSourceActive(active.messages[idx], info.sourceKey, isActive)) touched = true;
     });
+    if (touched) invalidateFileIndex();
 }
 
 function renderAssistantMessage(content, msg) {

@@ -181,29 +181,174 @@ def prune_files_from_content(content, prune_files):
     return result if mutated else None
 
 
-def _materialize_model_prunes(msg):
-    """Upgrades a legacy message that only carries prunedContent into an explicit path list."""
-    if msg.get('modelPrunedPaths') is not None:
-        return
+# Model prunes are stored per source reply, so one PRUNE payload can never
+# overwrite another's file list on the same message:
+#   msg['modelPrunes'] = {'<source key>': {'paths': {'a.py': 'reason'}, 'active': True}}
+# restoredModelPaths holds files restored by hand; they stay out of every model
+# set until a new reply prunes them again. Older threads migrate once into the
+# 'legacy' source. Mirrors pruneManual.js.
+
+LEGACY_PRUNE_SOURCE = 'legacy'
+LEGACY_MODEL_FIELDS = ('modelPrunedPaths', 'modelPruneActive', 'prunedContent')
+MAX_REPAIR_MESSAGES = 20000
+
+
+def _has_legacy(msg):
+    return isinstance(msg, dict) and any(field in msg for field in LEGACY_MODEL_FIELDS)
+
+
+def _legacy_model_map(msg):
+    stored = msg.get('modelPrunedPaths')
+    if isinstance(stored, dict):
+        found = {}
+        for key, reason in stored.items():
+            clean = normalize_path(key)
+            if clean:
+                found[clean] = sanitize_reason(reason)
+        return found
     snapshot = msg.get('prunedContent')
     if isinstance(snapshot, str) and snapshot:
-        found = collect_pruned_paths(snapshot)
-        if found:
-            msg['modelPrunedPaths'] = found
+        return collect_pruned_paths(snapshot)
+    return {}
+
+
+def _clean_paths(paths):
+    clean = {}
+    for key, reason in (paths.items() if isinstance(paths, dict) else []):
+        normal = normalize_path(key)
+        if normal:
+            clean[normal] = sanitize_reason(reason)
+    return clean
+
+
+def _source_paths(source):
+    paths = source.get('paths') if isinstance(source, dict) else None
+    return paths if isinstance(paths, dict) else {}
+
+
+def _sources(msg):
+    sources = msg.get('modelPrunes')
+    if not isinstance(sources, dict):
+        sources = {}
+        msg['modelPrunes'] = sources
+    return sources
+
+
+def _drop_empty(msg, field):
+    if isinstance(msg.get(field), dict) and not msg[field]:
+        del msg[field]
+
+
+def migrate_model_prunes(msg):
+    """Moves the legacy single-set fields into the 'legacy' source. True when anything moved."""
+    if not _is_user(msg) or not _has_legacy(msg):
+        return False
+    legacy = _legacy_model_map(msg)
+    sources = _sources(msg)
+    if legacy and not isinstance(sources.get(LEGACY_PRUNE_SOURCE), dict):
+        sources[LEGACY_PRUNE_SOURCE] = {'paths': legacy, 'active': msg.get('modelPruneActive') is not False}
+    for field in LEGACY_MODEL_FIELDS:
+        msg.pop(field, None)
+    return True
+
+
+def write_model_source(msg, key, paths, active=True):
+    """Stores one reply's prune set without rebuilding. An empty set removes the source."""
+    if not _is_user(msg) or not isinstance(key, str) or not key:
+        return False
+    migrate_model_prunes(msg)
+    clean = _clean_paths(paths)
+    if not clean:
+        return delete_model_source(msg, key)
+    _sources(msg)[key] = {'paths': clean, 'active': active is not False}
+    return True
+
+
+def delete_model_source(msg, key):
+    """Removes one reply's prune set without rebuilding. True when it existed."""
+    if not _is_user(msg):
+        return False
+    migrate_model_prunes(msg)
+    sources = msg.get('modelPrunes')
+    if not isinstance(sources, dict) or key not in sources:
+        return False
+    del sources[key]
+    return True
+
+
+def clear_model_sources(msg, keep_legacy=False):
+    """Drops every source, or every one but 'legacy', without rebuilding."""
+    if not _is_user(msg):
+        return False
+    changed = migrate_model_prunes(msg)
+    sources = msg.get('modelPrunes')
+    if not isinstance(sources, dict):
+        return changed
+    for key in [k for k in sources if not (keep_legacy and k == LEGACY_PRUNE_SOURCE)]:
+        del sources[key]
+        changed = True
+    return changed
+
+
+def clear_restored_marks(msg, keys):
+    """Lifts hand restores for paths a new reply has pruned again. No rebuild."""
+    restored = msg.get('restoredModelPaths') if isinstance(msg, dict) else None
+    if not isinstance(restored, dict):
+        return False
+    changed = False
+    for key in keys if isinstance(keys, (list, tuple, set)) else []:
+        normal = normalize_path(key)
+        if normal in restored:
+            del restored[normal]
+            changed = True
+    _drop_empty(msg, 'restoredModelPaths')
+    return changed
+
+
+def model_source_paths(msg):
+    """Every path any source names, active or not."""
+    found = set()
+    sources = msg.get('modelPrunes') if isinstance(msg, dict) else None
+    if isinstance(sources, dict):
+        for source in sources.values():
+            found.update(normalize_path(key) for key in _source_paths(source))
+    found.discard('')
+    return found
+
+
+def all_model_prune_paths(msg):
+    """{path: reason} across every source, ignoring on/off and restores. The token counter bills from this."""
+    found = {}
+    sources = msg.get('modelPrunes') if isinstance(msg, dict) else None
+    if isinstance(sources, dict):
+        for source in sources.values():
+            for key, reason in _source_paths(source).items():
+                found.setdefault(normalize_path(key), sanitize_reason(reason))
+    found.pop('', None)
+    return found
 
 
 def _active_model_prunes(msg):
+    """Union of the active sources, minus anything restored by hand."""
     active = {}
-    if not isinstance(msg, dict) or msg.get('modelPruneActive') is False:
+    if not isinstance(msg, dict):
         return active
-    stored = msg.get('modelPrunedPaths')
-    if isinstance(stored, dict):
-        for key, reason in stored.items():
-            active[normalize_path(key)] = sanitize_reason(reason)
-        return active
-    snapshot = msg.get('prunedContent')
-    if isinstance(snapshot, str) and snapshot:
-        active.update(collect_pruned_paths(snapshot))
+    sources = msg.get('modelPrunes')
+    if isinstance(sources, dict):
+        for source in sources.values():
+            if not isinstance(source, dict) or source.get('active') is False:
+                continue
+            for key, reason in _source_paths(source).items():
+                clean = normalize_path(key)
+                if clean and clean not in active:
+                    active[clean] = sanitize_reason(reason)
+    if _has_legacy(msg) and msg.get('modelPruneActive') is not False:
+        for key, reason in _legacy_model_map(msg).items():
+            active.setdefault(key, reason)
+    restored = msg.get('restoredModelPaths')
+    if isinstance(restored, dict):
+        for key in restored:
+            active.pop(normalize_path(key), None)
     return active
 
 
@@ -248,22 +393,32 @@ def _available_paths(baseline):
     return {normalize_path(block['path']) for block in scan_file_blocks_for_text(baseline)} - {''}
 
 
-def _apply_key(msg, key, should_prune, reason):
+def _apply_key(msg, key, should_prune, reason, model_active):
+    restored = msg.get('restoredModelPaths')
     if should_prune:
         manual = msg.get('manualPrunedPaths')
         if not isinstance(manual, dict):
             manual = {}
             msg['manualPrunedPaths'] = manual
-        if manual.get(key) == reason:
-            return False
+        changed = manual.get(key) != reason
         manual[key] = reason
-        return True
-    changed = False
-    for field in ('manualPrunedPaths', 'modelPrunedPaths'):
-        store = msg.get(field)
-        if isinstance(store, dict) and key in store:
-            del store[key]
+        if isinstance(restored, dict) and key in restored:
+            del restored[key]
             changed = True
+        return changed
+    changed = False
+    manual = msg.get('manualPrunedPaths')
+    if isinstance(manual, dict) and key in manual:
+        del manual[key]
+        changed = True
+    if key in model_active:
+        # Marked rather than deleted from the reply's source, so a replay of
+        # that reply cannot prune the file again.
+        if not isinstance(restored, dict):
+            restored = {}
+            msg['restoredModelPaths'] = restored
+        restored[key] = True
+        changed = True
     return changed
 
 
@@ -289,17 +444,15 @@ def set_prune_state(messages, keys, should_prune, reason=''):
         available = _available_paths(baseline)
         if not available:
             continue
-        _materialize_model_prunes(msg)
+        migrate_model_prunes(msg)
+        model_active = _active_model_prunes(msg)
         changed = False
         for key in sorted(wanted & available):
-            changed = _apply_key(msg, key, should_prune, clean_reason) or changed
+            changed = _apply_key(msg, key, should_prune, clean_reason, model_active) or changed
         if not changed:
             continue
-        if isinstance(msg.get('manualPrunedPaths'), dict) and not msg['manualPrunedPaths']:
-            del msg['manualPrunedPaths']
-        if not should_prune:
-            # The legacy snapshot would resurrect whatever was just cleared.
-            msg.pop('prunedContent', None)
+        _drop_empty(msg, 'manualPrunedPaths')
+        _drop_empty(msg, 'restoredModelPaths')
         rebuild_message_content(msg)
         touched += 1
     return touched
@@ -316,17 +469,21 @@ def restore_all_manual(messages):
     return touched
 
 
-def set_model_prune_active(messages, indices, active):
-    """Turns the model's prune set on or off for the given user messages."""
-    count = 0
-    if not isinstance(messages, list):
-        return count
-    for index in indices if isinstance(indices, list) else []:
-        if isinstance(index, int) and 0 <= index < len(messages) and _is_user(messages[index]):
-            messages[index]['modelPruneActive'] = bool(active)
-            rebuild_message_content(messages[index])
-            count += 1
-    return count
+def set_model_source_active(msg, key, active):
+    """Turns one reply's prunes on or off and rebuilds. True when the state changed."""
+    if not _is_user(msg):
+        return False
+    migrate_model_prunes(msg)
+    sources = msg.get('modelPrunes')
+    source = sources.get(key) if isinstance(sources, dict) else None
+    if not isinstance(source, dict):
+        return False
+    wanted = active is not False
+    if (source.get('active') is not False) == wanted:
+        return False
+    source['active'] = wanted
+    rebuild_message_content(msg)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -580,9 +737,39 @@ def _path_token_map(messages, limit):
     return tokens
 
 
-def _apply_model_prunes(messages, limit, prune_files):
-    targets = []
-    saved = 0
+def prune_source_key(assistant_msg, index):
+    """Stable key for the reply a payload came from, matching pruneSourceKey in prune.js."""
+    if not isinstance(assistant_msg, dict):
+        return ''
+    variants = assistant_msg.get('variants')
+    if isinstance(variants, list) and variants:
+        active = assistant_msg.get('activeVariant')
+        if not (isinstance(active, int) and not isinstance(active, bool) and 0 <= active < len(variants)):
+            active = 0
+        entry = variants[active]
+        vid = entry.get('vid') if isinstance(entry, dict) else None
+        if isinstance(vid, str) and vid:
+            return f'vid:{vid}'
+    ts = assistant_msg.get('ts')
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > 0:
+        return f'ts:{int(ts)}'
+    return f'at:{index}' if isinstance(index, int) and index >= 0 else ''
+
+
+def _info_targets(info):
+    targets = info.get('targetIndices')
+    if not isinstance(targets, list):
+        single = info.get('userMsgIndex', -1)
+        targets = [single] if isinstance(single, int) and single > -1 else []
+    return [t for t in targets if isinstance(t, int) and not isinstance(t, bool)]
+
+
+def _apply_model_prunes(messages, limit, prune_files, source):
+    """Writes one reply's source onto every earlier user message it prunes.
+
+    Returns (targets, touched, saved). Rebuilding is left to the caller.
+    """
+    targets, touched, saved = [], [], 0
     for index in range(limit - 1, -1, -1):
         msg = messages[index]
         if not _is_user(msg):
@@ -591,19 +778,22 @@ def _apply_model_prunes(messages, limit, prune_files):
         if not baseline:
             continue
         pruned = prune_files_from_content(baseline, prune_files)
-        if not pruned:
-            continue
-        before = collect_pruned_paths(baseline)
-        paths = {path: reason for path, reason in collect_pruned_paths(pruned).items() if path not in before}
+        paths = {}
+        if pruned:
+            before = collect_pruned_paths(baseline)
+            paths = {path: reason for path, reason in collect_pruned_paths(pruned).items() if path not in before}
         if not paths:
+            # A source this reply no longer accounts for is stale.
+            if delete_model_source(msg, source['key']):
+                touched.append(index)
             continue
-        msg['modelPrunedPaths'] = paths
-        msg['modelPruneActive'] = True
-        msg['prunedContent'] = pruned
+        write_model_source(msg, source['key'], paths, source['active'])
+        if source['fresh']:
+            clear_restored_marks(msg, list(paths))
         saved += max(0, count_tokens(baseline) - count_tokens(pruned))
-        rebuild_message_content(msg)
         targets.append(index)
-    return targets, saved
+        touched.append(index)
+    return targets, touched, saved
 
 
 def _payload_item(payload, token_map):
@@ -624,56 +814,161 @@ def _payload_item(payload, token_map):
             'end': payload['end'], 'dropped': dropped, 'kept': kept, 'tokensSaved': saved}
 
 
-def handle_prune_payload(assistant_msg, messages):
-    """Applies the PRUNE payloads in assistant_msg to every earlier user message.
-
-    Writes and returns pruneInfo, or returns None when the reply has no payload.
-    """
+def _apply_payload(assistant_msg, messages, fresh, rebuild):
+    """(pruneInfo or None, user indices whose prune state changed). Mirrors applyPrunePayload in prune.js."""
     if not isinstance(assistant_msg, dict) or not isinstance(assistant_msg.get('content'), str):
-        return None
+        return None, []
     payloads = extract_all_prune_payloads(assistant_msg['content'])
     if not payloads:
         assistant_msg.pop('pruneInfo', None)
-        return None
+        return None, []
     if not isinstance(messages, list) or len(messages) < 2:
-        return None
+        return None, []
     position = _index_of(messages, assistant_msg)
     limit = position if position > -1 else len(messages)
+    source_key = prune_source_key(assistant_msg, position)
+    if not source_key:
+        return None, []
+    previous = assistant_msg.get('pruneInfo')
+    active = not (isinstance(previous, dict) and previous.get('isPruned') is False)
     token_map = _path_token_map(messages, limit)
     prune_files = [entry for payload in payloads for entry in (payload.get('files') or [])]
-    targets, saved = _apply_model_prunes(messages, limit, prune_files)
+    source = {'key': source_key, 'active': active, 'fresh': bool(fresh)}
+    targets, touched, saved = _apply_model_prunes(messages, limit, prune_files, source)
+    if rebuild:
+        for index in touched:
+            rebuild_message_content(messages[index])
     info = {
-        'isPruned': True,
+        'isPruned': active,
         'tokensSaved': saved,
         'targetIndices': targets,
         'userMsgIndex': targets[0] if targets else -1,
         'items': [_payload_item(payload, token_map) for payload in payloads],
+        'sourceKey': source_key,
     }
     assistant_msg['pruneInfo'] = info
-    return info
+    return info, touched
 
 
-def _clear_model_prunes(msg):
-    for field in ('modelPrunedPaths', 'prunedContent', 'modelPruneActive'):
-        msg.pop(field, None)
-    rebuild_message_content(msg)
+def handle_prune_payload(assistant_msg, messages, fresh=False):
+    """Applies the PRUNE payloads in assistant_msg to every earlier user message, as its own source.
+
+    Earlier replies' prunes on the same message are kept. fresh marks a reply that
+    just arrived, which lifts hand restores for the files it prunes. Writes and
+    returns pruneInfo, or returns None when the reply has no payload.
+    """
+    return _apply_payload(assistant_msg, messages, fresh, True)[0]
+
+
+def toggle_prune_source(assistant_msg, messages, active):
+    """The prune card toggle: turns only this reply's prunes on or off. Returns user messages changed.
+
+    A card saved before sources existed registers its own source first.
+    """
+    info = assistant_msg.get('pruneInfo') if isinstance(assistant_msg, dict) else None
+    if not isinstance(info, dict) or not isinstance(messages, list):
+        return 0
+    info['isPruned'] = bool(active)
+    key = info.get('sourceKey')
+    if not isinstance(key, str) or not key:
+        _, touched = _apply_payload(assistant_msg, messages, False, True)
+        return len(touched)
+    count = 0
+    for index in _info_targets(info):
+        if 0 <= index < len(messages) and set_model_source_active(messages[index], key, active):
+            count += 1
+    return count
+
+
+def _sources_to_drop(msg, index):
+    key = msg['pruneInfo'].get('sourceKey')
+    if isinstance(key, str) and key:
+        return [key]
+    # A card from before sources existed: its derived key, plus the legacy set.
+    derived = prune_source_key(msg, index)
+    return [derived, LEGACY_PRUNE_SOURCE] if derived else [LEGACY_PRUNE_SOURCE]
 
 
 def restore_pruned_from_index(messages, cut_index):
-    """Clears model prunes made by replies after cut_index. Manual prunes stay. Returns messages touched."""
+    """Removes the prune sources of replies after cut_index. Other replies' and manual prunes stay.
+
+    Returns the number of user messages touched.
+    """
     if not isinstance(messages, list) or not isinstance(cut_index, int):
         return 0
-    touched = 0
-    for msg in messages[cut_index + 1:]:
+    touched = set()
+    for position in range(max(0, cut_index + 1), len(messages)):
+        msg = messages[position]
         info = msg.get('pruneInfo') if isinstance(msg, dict) else None
         if not isinstance(info, dict):
             continue
-        indices = info.get('targetIndices')
-        if not isinstance(indices, list):
-            single = info.get('userMsgIndex', -1)
-            indices = [single] if isinstance(single, int) and single > -1 else []
-        for index in indices:
-            if isinstance(index, int) and 0 <= index <= cut_index and index < len(messages) and _is_user(messages[index]):
-                _clear_model_prunes(messages[index])
-                touched += 1
-    return touched
+        keys = _sources_to_drop(msg, position)
+        for index in _info_targets(info):
+            if 0 <= index <= cut_index and index < len(messages) and _is_user(messages[index]):
+                removed = [delete_model_source(messages[index], key) for key in keys]
+                if any(removed):
+                    touched.add(index)
+    for index in sorted(touched):
+        rebuild_message_content(messages[index])
+    return len(touched)
+
+
+def _replay(messages, limit, touched):
+    """Re-applies every reply's payloads in thread order. Returns how many replies carry one."""
+    payloads = 0
+    for index in range(limit):
+        msg = messages[index]
+        if not isinstance(msg, dict) or msg.get('role') != 'assistant' or msg.get('isError'):
+            continue
+        content = msg.get('content')
+        if 'pruneInfo' not in msg and not (isinstance(content, str) and 'PRUNE' in content):
+            continue
+        info, changed = _apply_payload(msg, messages, False, False)
+        touched.update(changed)
+        if info:
+            payloads += 1
+    return payloads
+
+
+def _restore_uncovered_legacy(msg, source):
+    covered = model_source_paths(msg)
+    rest = {path: reason for path, reason in _source_paths(source).items() if normalize_path(path) not in covered}
+    if rest:
+        write_model_source(msg, LEGACY_PRUNE_SOURCE, rest, source.get('active') is not False)
+
+
+def repair_chat_prunes(messages):
+    """Fix prunes in this chat: rebuilds every reply's prune source from the payloads in the thread.
+
+    Prunes an older build let a later payload overwrite come back. Each card keeps
+    its own on/off state, manual prunes and hand restores are untouched, and a legacy
+    prune no remaining payload accounts for is kept. Returns {'payloads', 'messages',
+    'before', 'after'}: replies with a payload, user messages whose content changed,
+    and AI-pruned files before and after.
+    """
+    report = {'payloads': 0, 'messages': 0, 'before': 0, 'after': 0}
+    if not isinstance(messages, list):
+        return report
+    limit = min(len(messages), MAX_REPAIR_MESSAGES)
+    legacy = {}
+    touched = set()
+    for index in range(limit):
+        msg = messages[index]
+        if not _is_user(msg):
+            continue
+        report['before'] += len(_active_model_prunes(msg))
+        migrate_model_prunes(msg)
+        sources = msg.get('modelPrunes')
+        saved = sources.get(LEGACY_PRUNE_SOURCE) if isinstance(sources, dict) else None
+        if isinstance(saved, dict):
+            legacy[index] = saved
+        if clear_model_sources(msg):
+            touched.add(index)
+    report['payloads'] = _replay(messages, limit, touched)
+    for index, source in legacy.items():
+        _restore_uncovered_legacy(messages[index], source)
+    for index in sorted(touched):
+        if rebuild_message_content(messages[index]):
+            report['messages'] += 1
+    report['after'] = sum(len(_active_model_prunes(msg)) for msg in messages[:limit] if _is_user(msg))
+    return report

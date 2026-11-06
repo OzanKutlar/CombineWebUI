@@ -388,7 +388,9 @@ function finalizeVariant(conv, index, vid) {
     // Parsed once here and cached; rendering only reads selectInfo.
     handleSelectPayload(target);
     if (target === conv.messages[index]) {
-        handlePrunePayload(target, conv);
+        // Fresh: a file the user restored by hand is pruned again only when a
+        // new reply asks for it, never by a replay of an old one.
+        handlePrunePayload(target, conv, { fresh: true });
     }
 }
 

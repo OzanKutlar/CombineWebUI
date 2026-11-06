@@ -14,14 +14,16 @@ from src.config import (
 )
 from src.utils import get_tokenizer
 from src.history import get_all_history, atomic_write_json
+from src.prune_core import all_model_prune_paths, build_content_for_paths
 
 # Bumping this invalidates every cached entry at once. Change it whenever the
 # counting logic or the cached shape changes, otherwise stale numbers survive
 # an upgrade. Version 2 introduced per-day bucketing; version 3 switched to a
 # billed estimate that counts each message in the form it had at the time;
 # version 4 also counts responses on inactive branches of the message tree;
-# version 5 bills the prune forms each turn recorded as actually sent.
-TOKEN_CACHE_VERSION = 5
+# version 5 bills the prune forms each turn recorded as actually sent;
+# version 6 reads the per-reply prune sources (modelPrunes).
+TOKEN_CACHE_VERSION = 6
 TOKEN_CACHE_PATH = APP_DIR / "token_counter_cache.json"
 
 # tiktoken encodes in Rust and releases the GIL, so a small pool is a real
@@ -308,7 +310,8 @@ def _project_message(msg: dict, depth: int) -> dict:
         "prunedContent": msg.get("prunedContent"),
         "reasoning": msg.get("reasoning"),
         "pruneTargets": prune_targets,
-        "sentPrunedIdx": msg.get("sentPrunedIdx")
+        "sentPrunedIdx": msg.get("sentPrunedIdx"),
+        "modelPrunes": msg.get("modelPrunes")
     }
 
     variants = msg.get("variants")
@@ -447,12 +450,25 @@ def _context_text(msg: dict, pruned_form: bool) -> str:
     if msg.get("role") != "user":
         return _coerce_text(msg.get("content"))
 
-    order = ("prunedContent", "content") if pruned_form else ("originalContent", "content")
-    for key in order:
-        text = _coerce_text(msg.get(key))
-        if text:
-            return text
-    return ""
+    if pruned_form:
+        # Threads saved after prunes moved to per-reply sources no longer carry
+        # prunedContent; the same form is rebuilt from the sources instead.
+        text = _coerce_text(msg.get("prunedContent")) or _model_pruned_text(msg)
+    else:
+        text = _coerce_text(msg.get("originalContent"))
+    return text or _coerce_text(msg.get("content"))
+
+
+def _model_pruned_text(msg: dict) -> str:
+    """Baseline with every model source's prunes applied, manual prunes left out."""
+    paths = all_model_prune_paths(msg)
+    if not paths:
+        return ""
+    try:
+        return build_content_for_paths(msg, paths)
+    except Exception as e:
+        logger.warn(f"[Token Counter] Could not rebuild a pruned form: {e}")
+        return ""
 
 
 def _context_tokens(msg: dict, pruned_form: bool, encoder, preserve_models: frozenset) -> int:

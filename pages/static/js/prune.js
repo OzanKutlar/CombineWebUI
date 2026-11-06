@@ -7,16 +7,26 @@ import {
     rebuildMessageContent,
     invalidateFileIndex,
     normalizePath,
-    sanitizeReason
+    sanitizeReason,
+    LEGACY_PRUNE_SOURCE,
+    migrateModelPrunes,
+    writeModelSource,
+    deleteModelSource,
+    clearModelSources,
+    clearRestoredMarks,
+    modelSourcePaths,
+    activeModelPrunes
 } from './pruneManual.js';
 import { scanFileBlocksForText } from './promptParser.js';
 import { scanJsonObjects, safeJsonParse, hasXmlPayloadTag } from './execution.js';
+import { getVariantVid, getActiveVariantIndex } from './messageTree.js';
 
 // Re-exported so existing importers keep working; the implementation now lives
 // in pruneManual.js alongside the rest of the prune core.
 export { pruneFilesFromContent };
 
 const MAX_PRUNE_XML_CANDIDATES = 20;
+const MAX_REAPPLY_MESSAGES = 20000;
 
 function parsePruneXmlFiles(xmlStr) {
     const files = [];
@@ -115,202 +125,304 @@ export function extractPrunePayload(text) {
     return all.length > 0 ? all[0] : null;
 }
 
+// ---------------------------------------------------------------------------
+// Model prunes, one source per reply
+// ---------------------------------------------------------------------------
+//
+// Every reply's PRUNE payload owns its own source on the user messages it
+// touched (see pruneManual.js). A later payload adds a source instead of
+// replacing the message's whole set, which is what used to bring an earlier
+// reply's files back while its card still read as applied.
+
 /**
- * Applies a PRUNE payload to every user message above the assistant reply,
- * not just the most recent one, since file context is often split across
- * several turns.
- *
- * The resolved path list is stored on each user message so the model's set can
- * later be toggled or partially cleared without touching the user's own manual
- * prunes. `prunedContent` is still written for backwards compatibility with
- * threads saved by older builds.
+ * Stable key for the reply a payload came from: the variant vid, else the
+ * reply's timestamp, else its index. Mirrored by prune_source_key in
+ * src/prune_core.py.
  */
-export function handlePrunePayload(assistantMsg, conv) {
-    if (!assistantMsg || !assistantMsg.content) return;
+export function pruneSourceKey(assistantMsg, index) {
+    if (!assistantMsg || typeof assistantMsg !== 'object') return '';
+    const vid = getVariantVid(assistantMsg, getActiveVariantIndex(assistantMsg));
+    if (vid) return 'vid:' + vid;
+    const ts = assistantMsg.ts;
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) return 'ts:' + Math.floor(ts);
+    return (Number.isInteger(index) && index >= 0) ? 'at:' + index : '';
+}
+
+/** User message indices a prune card applies to, in the current or legacy shape. */
+export function getPruneTargets(info) {
+    if (!info || typeof info !== 'object') return [];
+    if (Array.isArray(info.targetIndices)) return info.targetIndices.filter(Number.isInteger);
+    return (Number.isInteger(info.userMsgIndex) && info.userMsgIndex > -1) ? [info.userMsgIndex] : [];
+}
+
+function resolveConversation(conv) {
+    return (conv && Array.isArray(conv.messages)) ? conv : getActiveConversation();
+}
+
+/** Path -> baseline token cost across the user messages before `limit`. */
+function buildPathTokenMap(messages, limit) {
+    const map = new Map();
+    for (let i = limit - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (!msg || msg.role !== 'user') continue;
+        const baseline = getBaseline(msg);
+        if (!baseline || baseline.indexOf('FILE: ') === -1) continue;
+        scanFileBlocksForText(baseline).forEach(b => {
+            const key = normalizePath(b.path);
+            if (key && !b.isPruned) map.set(key, (map.get(key) || 0) + countTokens(b.content || ''));
+        });
+    }
+    return map;
+}
+
+/** Paths this payload newly prunes in `baseline`, with the pruned text, or null. */
+function newlyPrunedPaths(baseline, files) {
+    const pruned = pruneFilesFromContent(baseline, files);
+    if (!pruned) return null;
+    const before = collectPrunedPaths(baseline);
+    const paths = {};
+    collectPrunedPaths(pruned).forEach((reason, path) => {
+        if (!before.has(path)) paths[path] = reason;
+    });
+    return Object.keys(paths).length > 0 ? { paths, pruned } : null;
+}
+
+/** Writes this reply's source onto every earlier user message it prunes. No rebuild. */
+function applySource(messages, limit, files, ctx) {
+    const result = { targets: [], touched: [], saved: 0 };
+    for (let i = limit - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (!msg || msg.role !== 'user') continue;
+        const baseline = getBaseline(msg);
+        if (!baseline) continue;
+
+        const found = newlyPrunedPaths(baseline, files);
+        if (!found) {
+            // A source this reply no longer accounts for is stale.
+            if (deleteModelSource(msg, ctx.key)) result.touched.push(i);
+            continue;
+        }
+        writeModelSource(msg, ctx.key, found.paths, ctx.active);
+        if (ctx.fresh) clearRestoredMarks(msg, Object.keys(found.paths));
+        result.saved += Math.max(0, countTokens(baseline) - countTokens(found.pruned));
+        result.targets.push(i);
+        result.touched.push(i);
+    }
+    return result;
+}
+
+function buildItems(payloads, pathTokenMap) {
+    return payloads.map(p => {
+        const rawFiles = Array.isArray(p.files) ? p.files : [];
+        const dropped = [];
+        const kept = [];
+        let tokensSaved = 0;
+        rawFiles.forEach(f => {
+            if (!f || typeof f !== 'object') return;
+            const path = String(f.path || '').trim();
+            const reason = sanitizeReason(f.reason || '');
+            if (f.stay === true) {
+                kept.push({ path, reason });
+                return;
+            }
+            const tokens = pathTokenMap.get(normalizePath(path)) || 0;
+            dropped.push({ path, reason, tokens });
+            tokensSaved += tokens;
+        });
+        return { raw: p.raw, fullBlock: p.fullBlock, start: p.start, end: p.end, dropped, kept, tokensSaved };
+    });
+}
+
+/**
+ * Applies one reply's PRUNE payloads as that reply's own source and writes
+ * pruneInfo. Returns the user message indices whose prune state changed.
+ * `options.fresh` marks a reply that just finished, which lifts drawer
+ * restores for the paths it prunes; `options.rebuild === false` leaves
+ * rebuilding to the caller. A card the user turned off stays off.
+ */
+function applyPrunePayload(assistantMsg, conv, options) {
+    if (!assistantMsg || typeof assistantMsg.content !== 'string' || !assistantMsg.content) return [];
 
     const payloads = extractAllPrunePayloads(assistantMsg.content);
     if (payloads.length === 0) {
         delete assistantMsg.pruneInfo;
-        return;
+        return [];
     }
 
     // An explicit thread lets branch replays and finished background responses
     // resolve against the right conversation, not whichever one is on screen.
-    const active = (conv && Array.isArray(conv.messages)) ? conv : getActiveConversation();
-    if (!active || active.messages.length < 2) return;
+    const thread = resolveConversation(conv);
+    if (!thread || thread.messages.length < 2) return [];
 
-    const assistantIdx = active.messages.indexOf(assistantMsg);
-    const maxSearchIdx = assistantIdx > -1 ? assistantIdx : active.messages.length;
+    const assistantIdx = thread.messages.indexOf(assistantMsg);
+    const limit = assistantIdx > -1 ? assistantIdx : thread.messages.length;
+    const key = pruneSourceKey(assistantMsg, assistantIdx);
+    if (!key) return [];
 
-    // Build a map of file path -> token cost across prior user message baselines
-    const pathTokenMap = new Map();
-    for (let i = maxSearchIdx - 1; i >= 0; i--) {
-        const msg = active.messages[i];
-        if (!msg || msg.role !== 'user') continue;
-        const baseline = getBaseline(msg);
-        if (!baseline || baseline.indexOf('FILE: ') === -1) continue;
-        const blocks = scanFileBlocksForText(baseline);
-        blocks.forEach(b => {
-            const key = normalizePath(b.path);
-            if (key && !b.isPruned) {
-                const tok = countTokens(b.content || '');
-                pathTokenMap.set(key, (pathTokenMap.get(key) || 0) + tok);
-            }
-        });
+    const opts = options || {};
+    const isActive = !(assistantMsg.pruneInfo && assistantMsg.pruneInfo.isPruned === false);
+    const files = payloads.reduce((all, p) => (Array.isArray(p.files) ? all.concat(p.files) : all), []);
+    const applied = applySource(thread.messages, limit, files, { key, active: isActive, fresh: opts.fresh === true });
+
+    if (opts.rebuild !== false) {
+        applied.touched.forEach(idx => rebuildMessageContent(thread.messages[idx]));
     }
-
-    const allPruneFiles = [];
-    payloads.forEach(p => {
-        if (Array.isArray(p.files)) {
-            allPruneFiles.push(...p.files);
-        }
-    });
-
-    const targetIndices = [];
-    let totalTokensSaved = 0;
-
-    for (let i = maxSearchIdx - 1; i >= 0; i--) {
-        const msg = active.messages[i];
-        if (!msg || msg.role !== 'user') continue;
-
-        const baseline = getBaseline(msg);
-        if (!baseline) continue;
-
-        const modelPruned = pruneFilesFromContent(baseline, allPruneFiles);
-        if (!modelPruned) continue;
-
-        const before = collectPrunedPaths(baseline);
-        const after = collectPrunedPaths(modelPruned);
-        const paths = {};
-        after.forEach((reason, path) => {
-            if (!before.has(path)) paths[path] = reason;
-        });
-        if (Object.keys(paths).length === 0) continue;
-
-        msg.modelPrunedPaths = paths;
-        msg.modelPruneActive = true;
-        msg.prunedContent = modelPruned;
-
-        totalTokensSaved += Math.max(0, countTokens(baseline) - countTokens(modelPruned));
-        rebuildMessageContent(msg);
-        targetIndices.push(i);
-    }
-
-    if (targetIndices.length === 0 && payloads.length === 0) return;
     invalidateFileIndex();
 
-    const items = payloads.map(p => {
-        const rawFiles = Array.isArray(p.files) ? p.files : [];
-        const dropped = [];
-        const kept = [];
-        let itemTokensSaved = 0;
-
-        rawFiles.forEach(f => {
-            const isStay = f.stay === true;
-            const pClean = (f.path || '').trim();
-            const reasonClean = sanitizeReason(f.reason || '');
-            const normKey = normalizePath(pClean);
-            const tok = pathTokenMap.get(normKey) || 0;
-
-            if (isStay) {
-                kept.push({ path: pClean, reason: reasonClean });
-            } else {
-                dropped.push({ path: pClean, reason: reasonClean, tokens: tok });
-                itemTokensSaved += tok;
-            }
-        });
-
-        return {
-            raw: p.raw,
-            fullBlock: p.fullBlock,
-            start: p.start,
-            end: p.end,
-            dropped,
-            kept,
-            tokensSaved: itemTokensSaved
-        };
-    });
-
     assistantMsg.pruneInfo = {
-        isPruned: true,
-        tokensSaved: totalTokensSaved,
-        targetIndices,
-        userMsgIndex: targetIndices[0] !== undefined ? targetIndices[0] : -1,
-        items
+        isPruned: isActive,
+        tokensSaved: applied.saved,
+        targetIndices: applied.targets,
+        userMsgIndex: applied.targets.length > 0 ? applied.targets[0] : -1,
+        items: buildItems(payloads, buildPathTokenMap(thread.messages, limit)),
+        sourceKey: key
     };
+    return applied.touched;
 }
 
 /**
- * Clears the model's prune set on any user message pruned by responses that
- * are about to be discarded after cutIndex. Manual prunes are deliberately
- * left in place: the user set those, and the discarded reply did not.
+ * Applies a reply's PRUNE payloads to every user message above it, not just
+ * the most recent one, since file context is often split across several
+ * turns. Each reply writes only its own source, so earlier replies' prunes on
+ * the same message are kept.
+ */
+export function handlePrunePayload(assistantMsg, conv, options) {
+    applyPrunePayload(assistantMsg, conv, options);
+}
+
+function sourceKeysFor(msg, index) {
+    const stored = msg.pruneInfo ? msg.pruneInfo.sourceKey : '';
+    if (typeof stored === 'string' && stored) return [stored];
+    // A card from before sources existed: its derived key, plus the legacy
+    // set it may have written into.
+    const derived = pruneSourceKey(msg, index);
+    return derived ? [derived, LEGACY_PRUNE_SOURCE] : [LEGACY_PRUNE_SOURCE];
+}
+
+/**
+ * Removes the prune sources of replies about to be discarded after cutIndex
+ * from the user messages at or before it. Every other reply's prunes and the
+ * user's manual prunes are left in place.
  */
 export function restorePrunedFromIndex(messages, cutIndex) {
-    if (!Array.isArray(messages)) return;
+    if (!Array.isArray(messages) || !Number.isInteger(cutIndex)) return;
 
-    let touched = false;
-    for (let i = cutIndex + 1; i < messages.length; i++) {
+    const touched = new Set();
+    for (let i = Math.max(0, cutIndex + 1); i < messages.length; i++) {
         const m = messages[i];
         if (!m || !m.pruneInfo) continue;
-
-        const indices = Array.isArray(m.pruneInfo.targetIndices)
-            ? m.pruneInfo.targetIndices
-            : (m.pruneInfo.userMsgIndex > -1 ? [m.pruneInfo.userMsgIndex] : []);
-
-        indices.forEach(idx => {
+        const keys = sourceKeysFor(m, i);
+        getPruneTargets(m.pruneInfo).forEach(idx => {
             if (idx < 0 || idx > cutIndex || idx >= messages.length) return;
             const userMsg = messages[idx];
-            if (!userMsg) return;
-
-            delete userMsg.modelPrunedPaths;
-            delete userMsg.prunedContent;
-            delete userMsg.modelPruneActive;
-            rebuildMessageContent(userMsg);
-            touched = true;
+            let removed = false;
+            keys.forEach(key => {
+                if (deleteModelSource(userMsg, key)) removed = true;
+            });
+            if (removed) touched.add(idx);
         });
     }
 
-    if (touched) invalidateFileIndex();
+    touched.forEach(idx => rebuildMessageContent(messages[idx]));
+    if (touched.size > 0) invalidateFileIndex();
 }
-
-const MAX_REAPPLY_MESSAGES = 20000;
 
 function mayContainPrune(content) {
     return typeof content === 'string' && content.indexOf('PRUNE') !== -1;
 }
 
-function setModelPruneActive(messages, indices, isActive) {
-    if (!Array.isArray(messages) || !Array.isArray(indices)) return;
-    indices.forEach(idx => {
-        if (!Number.isInteger(idx) || idx < 0 || idx >= messages.length) return;
-        const userMsg = messages[idx];
-        if (!userMsg || userMsg.role !== 'user') return;
-        userMsg.modelPruneActive = isActive;
-        rebuildMessageContent(userMsg);
-    });
+function isReplayable(msg) {
+    if (!msg || msg.role !== 'assistant' || msg.isError) return false;
+    return Boolean(msg.pruneInfo) || mayContainPrune(msg.content);
+}
+
+/** Re-applies every reply's payloads in thread order. Returns how many carry one. */
+function replayAll(conv, limit, touched) {
+    let payloads = 0;
+    for (let i = 0; i < limit; i++) {
+        const msg = conv.messages[i];
+        if (!isReplayable(msg)) continue;
+        applyPrunePayload(msg, conv, { rebuild: false }).forEach(idx => touched.add(idx));
+        if (msg.pruneInfo) payloads += 1;
+    }
+    return payloads;
 }
 
 /**
  * Replays every model prune on the active path, in thread order, after a
- * branch change. Responses that finished while hidden have never been
- * scanned, so any reply mentioning PRUNE is processed even without pruneInfo.
- * A prune card the user toggled off stays off.
+ * branch change. Sources from responses that left the path are cleared first;
+ * each reply then writes its own source again, so prunes accumulate instead
+ * of the last payload winning. Responses that finished while hidden have
+ * never been scanned, so any reply mentioning PRUNE is processed even without
+ * pruneInfo. A prune card the user toggled off stays off.
  */
 export function reapplyBranchPrunes(conv) {
     if (!conv || !Array.isArray(conv.messages)) return;
 
     const limit = Math.min(conv.messages.length, MAX_REAPPLY_MESSAGES);
+    const touched = new Set();
     for (let i = 0; i < limit; i++) {
         const msg = conv.messages[i];
-        if (!msg || msg.role !== 'assistant' || msg.isError) continue;
-        if (!msg.pruneInfo && !mayContainPrune(msg.content)) continue;
+        if (msg && msg.role === 'user' && clearModelSources(msg, true)) touched.add(i);
+    }
 
-        const keepOff = Boolean(msg.pruneInfo) && msg.pruneInfo.isPruned === false;
-        handlePrunePayload(msg, conv);
-        if (keepOff && msg.pruneInfo) {
-            msg.pruneInfo.isPruned = false;
-            setModelPruneActive(conv.messages, msg.pruneInfo.targetIndices, false);
-        }
+    replayAll(conv, limit, touched);
+    touched.forEach(idx => rebuildMessageContent(conv.messages[idx]));
+    invalidateFileIndex();
+}
+
+function restoreUncoveredLegacy(msg, source) {
+    const covered = modelSourcePaths(msg);
+    const paths = (source && source.paths && typeof source.paths === 'object') ? source.paths : {};
+    const rest = {};
+    Object.keys(paths).forEach(p => {
+        const key = normalizePath(p);
+        if (key && !covered.has(key)) rest[key] = paths[p];
+    });
+    if (Object.keys(rest).length > 0) writeModelSource(msg, LEGACY_PRUNE_SOURCE, rest, source.active !== false);
+}
+
+function isUserText(msg) {
+    return Boolean(msg) && msg.role === 'user' && typeof msg.content === 'string';
+}
+
+/**
+ * Fix prunes in this chat. Rebuilds every reply's prune source from the PRUNE
+ * payloads still in the thread, so prunes an older build let a later payload
+ * overwrite come back. Each card keeps its own on/off state, manual prunes and
+ * drawer restores are untouched, and a legacy prune that no payload on the
+ * path accounts for is kept rather than dropped.
+ *
+ * Returns { payloads, messages, before, after }: replies carrying a payload,
+ * user messages whose content changed, and AI-pruned files before and after.
+ */
+export function repairChatPrunes(conv) {
+    const report = { payloads: 0, messages: 0, before: 0, after: 0 };
+    if (!conv || !Array.isArray(conv.messages)) return report;
+
+    const limit = Math.min(conv.messages.length, MAX_REAPPLY_MESSAGES);
+    const legacy = new Map();
+    const touched = new Set();
+    for (let i = 0; i < limit; i++) {
+        const msg = conv.messages[i];
+        if (!isUserText(msg)) continue;
+        report.before += activeModelPrunes(msg).size;
+        migrateModelPrunes(msg);
+        const saved = msg.modelPrunes ? msg.modelPrunes[LEGACY_PRUNE_SOURCE] : null;
+        if (saved && typeof saved === 'object') legacy.set(i, saved);
+        if (clearModelSources(msg, false)) touched.add(i);
+    }
+
+    report.payloads = replayAll(conv, limit, touched);
+    legacy.forEach((source, i) => restoreUncoveredLegacy(conv.messages[i], source));
+
+    touched.forEach(i => {
+        if (rebuildMessageContent(conv.messages[i])) report.messages += 1;
+    });
+    for (let i = 0; i < limit; i++) {
+        const msg = conv.messages[i];
+        if (isUserText(msg)) report.after += activeModelPrunes(msg).size;
     }
     invalidateFileIndex();
+    return report;
 }

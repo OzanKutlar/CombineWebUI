@@ -40,9 +40,10 @@ from src.prune_core import (
     read_baseline,
     rebuild_message_content,
     restore_all_manual,
+    repair_chat_prunes,
     restore_pruned_from_index,
-    set_model_prune_active,
     set_prune_state,
+    toggle_prune_source,
 )
 
 VARIANT_NEW = 'new'
@@ -59,7 +60,8 @@ DUE_TEXT = {
     DUE_PRESSURE: 'the web chat is near its context limit',
     DUE_COLD: 'the web chat has cooled',
 }
-EDIT_RESET_FIELDS = ('modelPrunedPaths', 'modelPruneActive', 'prunedContent', 'sentPrunes')
+EDIT_RESET_FIELDS = ('modelPrunedPaths', 'modelPruneActive', 'prunedContent', 'modelPrunes',
+                     'restoredModelPaths', 'sentPrunes')
 PRUNING_VERBS = ('Pruned', 'Applied')
 RESTORING_VERBS = ('Restored', 'Lifted')
 
@@ -451,7 +453,7 @@ class Thread:
         if chat is not None:
             chat['upto'] = len(self.messages)
             chat['tokens'] += count_tokens(clean)
-        info = handle_prune_payload(msg, self.messages)
+        info = handle_prune_payload(msg, self.messages, fresh=True)
         if info:
             reports += self._prune_reports(info, now)
         self._touch(now)
@@ -506,14 +508,14 @@ class Thread:
         return self._after_prune_change(restore_all_manual(self.messages), 'Restored', now)
 
     def set_ai_prunes(self, active, now):
-        """Applies or lifts every prune the AI asked for (the web UI's prune card toggle)."""
-        touched = 0
+        """Applies or lifts every prune the AI asked for (each reply's prune card toggle)."""
+        asked = touched = 0
         for msg in self.messages:
             info = msg.get('pruneInfo') if isinstance(msg, dict) and msg.get('role') == 'assistant' else None
             if isinstance(info, dict):
-                info['isPruned'] = bool(active)
-                touched += set_model_prune_active(self.messages, info.get('targetIndices'), active)
-        if not touched:
+                asked += 1
+                touched += toggle_prune_source(msg, self.messages, active)
+        if not asked:
             return [('info', 'No reply in this chat asked for a prune.')]
         return self._after_prune_change(touched, 'Applied' if active else 'Lifted', now)
 
@@ -526,6 +528,24 @@ class Thread:
             return [('fail', 'Could not mark the chat for a fresh copy.')]
         prunes = _plural(info['held_count'], 'held prune')
         return [('ok', f'The next copy starts a fresh web chat with {prunes} applied.')]
+
+    def fix_prunes(self, now):
+        """Rebuilds every AI prune from the PRUNE payloads in the thread (the web UI's Fix prunes)."""
+        report = repair_chat_prunes(self.messages)
+        if not report['payloads']:
+            return [('info', 'No reply in this chat asked for a prune.')]
+        self._touch(now)
+        payloads = _plural(report['payloads'], 'prune payload')
+        rebuilt = _plural(report['messages'], 'message')
+        before = report['before']
+        after = report['after']
+        reports = [('ok', f'Re-applied {payloads}: {after} AI-pruned files (was {before}), {rebuilt} rebuilt.')]
+        if self.chat_info(now)['held_count']:
+            reports.append(('dim', 'The current web chat already has the recovered files. '
+                                   'They apply in a fresh chat (swap or copy full).'))
+        if self._is_current_copy(self._cli().get('lastCopy')):
+            reports.append(('dim', 'The clipboard still holds the earlier copy; run [bold cyan]copy[/bold cyan] to refresh it.'))
+        return reports
 
     # ------------------------------------------------------------------
     # Status

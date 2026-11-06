@@ -9,7 +9,7 @@ from src.cli.staging import Staging, parse_paste_text
 from src.cli.workflow import Thread
 from src.prompt_parser import PRUNED_PREFIX
 from src.prune_cache import build_outgoing_messages
-from src.prune_core import count_tokens, desired_prune_paths, set_prune_state
+from src.prune_core import count_tokens, desired_prune_paths, rebuild_message_content, set_prune_state
 
 ROOT = Path(__file__).resolve().parent.parent
 T0 = 1_700_000_000_000
@@ -127,6 +127,29 @@ class CopyFlowTests(unittest.TestCase):
         self.assertEqual(snap['next_variant'], variant)
         self.assertEqual(snap['next_count'], 1)
         self.assertLessEqual(abs(count_tokens(text) - snap['next_tokens']), 20)
+
+    def test_a_later_prune_keeps_the_earlier_one(self):
+        thread = make_thread()
+        start_with_prune(thread)
+        thread.add_user('Next', T0 + 2000)
+        thread.prepare_copy(None, T0 + 2000)
+        msg, _ = thread.record_reply(PRUNE_REPLY.replace('a.py', 'b.py'), T0 + 3000)
+        self.assertIsNotNone(msg)
+        self.assertEqual(set(desired_prune_paths(thread.messages[0])), {'a.py', 'b.py'})
+        thread.undo()
+        self.assertEqual(set(desired_prune_paths(thread.messages[0])), {'a.py'})
+
+    def test_fix_prunes_recovers_an_overwritten_prune(self):
+        thread = make_thread()
+        start_with_prune(thread)
+        user = thread.messages[0]
+        user.pop('modelPrunes')
+        user['modelPrunedPaths'] = {}
+        thread.messages[1]['pruneInfo'].pop('sourceKey')
+        rebuild_message_content(user)
+        self.assertIn('x = 1', user['content'])
+        self.assertEqual(thread.fix_prunes(T0 + 2000)[0][0], 'ok')
+        self.assertNotIn('x = 1', user['content'])
 
 
 class StagingTests(unittest.TestCase):

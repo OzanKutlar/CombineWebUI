@@ -143,35 +143,218 @@ export function pruneFilesFromContent(content, pruneFiles) {
     return mutated ? result : null;
 }
 
-/**
- * Upgrades a legacy message that only carries the rewritten text into an
- * explicit path list, so a later manual restore cannot lose the model's set.
- */
-function materializeModelPrunes(msg) {
-    if (!msg || msg.modelPrunedPaths) return;
-    if (typeof msg.prunedContent !== 'string' || !msg.prunedContent) return;
+// Model prunes are stored per source reply, so one PRUNE payload can never
+// overwrite another's file list on the same message:
+//
+//   msg.modelPrunes = { '<sourceKey>': { paths: { 'a.py': 'reason' }, active: true } }
+//
+// restoredModelPaths holds files the user brought back from the drawer. They
+// stay out of every model set until a new reply prunes them again. Threads
+// saved before this carry modelPrunedPaths / modelPruneActive / prunedContent,
+// which migrate once into the 'legacy' source. Mirrored in src/prune_core.py.
 
-    const map = {};
-    collectPrunedPaths(msg.prunedContent).forEach((reason, path) => {
-        map[path] = reason;
-    });
-    if (Object.keys(map).length > 0) msg.modelPrunedPaths = map;
+export const LEGACY_PRUNE_SOURCE = 'legacy';
+const LEGACY_FIELDS = ['modelPrunedPaths', 'modelPruneActive', 'prunedContent'];
+
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function activeModelPrunes(msg) {
-    const map = new Map();
-    if (!msg || msg.modelPruneActive === false) return map;
+function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+}
 
+function isUserMessage(msg) {
+    return Boolean(msg) && msg.role === 'user' && typeof msg.content === 'string';
+}
+
+function hasLegacyModelPrunes(msg) {
+    return Boolean(msg) && LEGACY_FIELDS.some(field => msg[field] !== undefined);
+}
+
+function legacyModelMap(msg) {
+    const map = new Map();
     const stored = msg.modelPrunedPaths;
-    if (stored && typeof stored === 'object') {
-        Object.keys(stored).forEach(k => map.set(normalizePath(k), sanitizeReason(stored[k])));
+    if (isPlainObject(stored)) {
+        Object.keys(stored).forEach(k => {
+            const key = normalizePath(k);
+            if (key) map.set(key, sanitizeReason(stored[k]));
+        });
         return map;
     }
-
     if (typeof msg.prunedContent === 'string' && msg.prunedContent) {
         collectPrunedPaths(msg.prunedContent).forEach((reason, path) => map.set(path, reason));
     }
     return map;
+}
+
+function cleanPathObject(paths) {
+    const out = {};
+    const add = (path, reason) => {
+        const key = normalizePath(path);
+        if (key) out[key] = sanitizeReason(reason);
+    };
+    if (paths instanceof Map) paths.forEach((reason, path) => add(path, reason));
+    else if (isPlainObject(paths)) Object.keys(paths).forEach(path => add(path, paths[path]));
+    return out;
+}
+
+function sourcesOf(msg) {
+    if (!isPlainObject(msg.modelPrunes)) msg.modelPrunes = {};
+    return msg.modelPrunes;
+}
+
+function sourcePaths(source) {
+    return (isPlainObject(source) && isPlainObject(source.paths)) ? source.paths : {};
+}
+
+function dropEmpty(msg, field) {
+    if (isPlainObject(msg[field]) && Object.keys(msg[field]).length === 0) delete msg[field];
+}
+
+/** Moves the legacy single-set fields into the 'legacy' source. Idempotent. */
+export function migrateModelPrunes(msg) {
+    if (!isUserMessage(msg) || !hasLegacyModelPrunes(msg)) return false;
+    const legacy = legacyModelMap(msg);
+    const sources = sourcesOf(msg);
+    if (legacy.size > 0 && !isPlainObject(sources[LEGACY_PRUNE_SOURCE])) {
+        sources[LEGACY_PRUNE_SOURCE] = { paths: cleanPathObject(legacy), active: msg.modelPruneActive !== false };
+    }
+    LEGACY_FIELDS.forEach(field => { delete msg[field]; });
+    return true;
+}
+
+/** Stores one reply's prune set without rebuilding. An empty set removes it. */
+export function writeModelSource(msg, key, paths, active) {
+    if (!isUserMessage(msg) || typeof key !== 'string' || !key) return false;
+    migrateModelPrunes(msg);
+    const clean = cleanPathObject(paths);
+    if (Object.keys(clean).length === 0) return deleteModelSource(msg, key);
+    sourcesOf(msg)[key] = { paths: clean, active: active !== false };
+    return true;
+}
+
+/** Removes one reply's prune set without rebuilding. True when it existed. */
+export function deleteModelSource(msg, key) {
+    if (!isUserMessage(msg)) return false;
+    migrateModelPrunes(msg);
+    if (!isPlainObject(msg.modelPrunes) || !hasOwn(msg.modelPrunes, key)) return false;
+    delete msg.modelPrunes[key];
+    return true;
+}
+
+/** Drops every source, or every one but 'legacy', without rebuilding. */
+export function clearModelSources(msg, keepLegacy) {
+    if (!isUserMessage(msg)) return false;
+    let changed = migrateModelPrunes(msg);
+    if (!isPlainObject(msg.modelPrunes)) return changed;
+    Object.keys(msg.modelPrunes).forEach(key => {
+        if (keepLegacy && key === LEGACY_PRUNE_SOURCE) return;
+        delete msg.modelPrunes[key];
+        changed = true;
+    });
+    return changed;
+}
+
+/** Turns one reply's prunes on or off and rebuilds. True when it changed. */
+export function setModelSourceActive(msg, key, active) {
+    if (!isUserMessage(msg)) return false;
+    migrateModelPrunes(msg);
+    const source = isPlainObject(msg.modelPrunes) ? msg.modelPrunes[key] : null;
+    if (!isPlainObject(source)) return false;
+    const next = active !== false;
+    if ((source.active !== false) === next) return false;
+    source.active = next;
+    rebuildMessageContent(msg);
+    return true;
+}
+
+/** Lifts drawer restores for paths a new reply has pruned again. No rebuild. */
+export function clearRestoredMarks(msg, keys) {
+    if (!msg || !isPlainObject(msg.restoredModelPaths) || !Array.isArray(keys)) return false;
+    let changed = false;
+    keys.forEach(k => {
+        const key = normalizePath(k);
+        if (key && hasOwn(msg.restoredModelPaths, key)) {
+            delete msg.restoredModelPaths[key];
+            changed = true;
+        }
+    });
+    dropEmpty(msg, 'restoredModelPaths');
+    return changed;
+}
+
+/** Every path any source names, active or not. */
+export function modelSourcePaths(msg) {
+    const all = new Set();
+    if (!msg || !isPlainObject(msg.modelPrunes)) return all;
+    Object.keys(msg.modelPrunes).forEach(key => {
+        Object.keys(sourcePaths(msg.modelPrunes[key])).forEach(p => all.add(normalizePath(p)));
+    });
+    return all;
+}
+
+/** Union of the active sources, minus anything the user restored by hand. */
+export function activeModelPrunes(msg) {
+    const map = new Map();
+    if (!msg) return map;
+    if (isPlainObject(msg.modelPrunes)) {
+        Object.keys(msg.modelPrunes).forEach(name => {
+            const source = msg.modelPrunes[name];
+            if (!isPlainObject(source) || source.active === false) return;
+            const paths = sourcePaths(source);
+            Object.keys(paths).forEach(p => {
+                const key = normalizePath(p);
+                if (key && !map.has(key)) map.set(key, sanitizeReason(paths[p]));
+            });
+        });
+    }
+    if (hasLegacyModelPrunes(msg) && msg.modelPruneActive !== false) {
+        legacyModelMap(msg).forEach((reason, path) => {
+            if (!map.has(path)) map.set(path, reason);
+        });
+    }
+    if (isPlainObject(msg.restoredModelPaths)) {
+        Object.keys(msg.restoredModelPaths).forEach(k => map.delete(normalizePath(k)));
+    }
+    return map;
+}
+
+/** Cheap summary of the model state for the file index fingerprint. */
+function modelSignature(msg) {
+    const sources = isPlainObject(msg.modelPrunes) ? msg.modelPrunes : {};
+    const parts = Object.keys(sources).map(k => k + (isPlainObject(sources[k]) && sources[k].active === false ? '-' : '+'));
+    const restored = isPlainObject(msg.restoredModelPaths) ? Object.keys(msg.restoredModelPaths).length : 0;
+    const legacy = hasLegacyModelPrunes(msg) ? (msg.modelPruneActive === false ? 'L0' : 'L1') : '';
+    return parts.join(',') + '/' + restored + legacy;
+}
+
+function markManualPrune(msg, key, reason) {
+    let changed = false;
+    if (!isPlainObject(msg.manualPrunedPaths)) msg.manualPrunedPaths = {};
+    if (msg.manualPrunedPaths[key] !== reason) {
+        msg.manualPrunedPaths[key] = reason;
+        changed = true;
+    }
+    if (isPlainObject(msg.restoredModelPaths) && hasOwn(msg.restoredModelPaths, key)) {
+        delete msg.restoredModelPaths[key];
+        changed = true;
+    }
+    return changed;
+}
+
+function markRestore(msg, key, modelActive) {
+    let changed = false;
+    if (isPlainObject(msg.manualPrunedPaths) && hasOwn(msg.manualPrunedPaths, key)) {
+        delete msg.manualPrunedPaths[key];
+        changed = true;
+    }
+    if (modelActive.has(key)) {
+        if (!isPlainObject(msg.restoredModelPaths)) msg.restoredModelPaths = {};
+        msg.restoredModelPaths[key] = true;
+        changed = true;
+    }
+    return changed;
 }
 
 /**
@@ -233,7 +416,7 @@ function fingerprint(messages) {
         const manualCount = (m.manualPrunedPaths && typeof m.manualPrunedPaths === 'object')
             ? Object.keys(m.manualPrunedPaths).length
             : 0;
-        parts.push(i + ':' + m.content.length + ':' + manualCount + ':' + (m.modelPruneActive === false ? 0 : 1));
+        parts.push(i + ':' + m.content.length + ':' + manualCount + ':' + modelSignature(m));
     }
     return parts.join('|');
 }
@@ -377,41 +560,24 @@ export function setPruneState(messages, keys, shouldPrune, reason) {
         });
         if (available.size === 0) continue;
 
-        materializeModelPrunes(msg);
+        migrateModelPrunes(msg);
+        // Restoring an AI-pruned file marks it restored rather than editing the
+        // reply's source, so a replay of that reply cannot prune it again.
+        const modelActive = activeModelPrunes(msg);
 
         let changed = false;
         wanted.forEach(key => {
             if (!available.has(key)) return;
-
-            if (shouldPrune) {
-                if (!msg.manualPrunedPaths || typeof msg.manualPrunedPaths !== 'object') {
-                    msg.manualPrunedPaths = {};
-                }
-                if (msg.manualPrunedPaths[key] !== cleanReason) {
-                    msg.manualPrunedPaths[key] = cleanReason;
-                    changed = true;
-                }
-                return;
-            }
-
-            if (msg.manualPrunedPaths && Object.prototype.hasOwnProperty.call(msg.manualPrunedPaths, key)) {
-                delete msg.manualPrunedPaths[key];
-                changed = true;
-            }
-            if (msg.modelPrunedPaths && Object.prototype.hasOwnProperty.call(msg.modelPrunedPaths, key)) {
-                delete msg.modelPrunedPaths[key];
-                changed = true;
-            }
+            const did = shouldPrune
+                ? markManualPrune(msg, key, cleanReason)
+                : markRestore(msg, key, modelActive);
+            if (did) changed = true;
         });
 
         if (!changed) continue;
 
-        if (msg.manualPrunedPaths && Object.keys(msg.manualPrunedPaths).length === 0) {
-            delete msg.manualPrunedPaths;
-        }
-        // The legacy snapshot would resurrect whatever was just cleared, and the
-        // explicit path list has already been materialized above.
-        if (!shouldPrune) delete msg.prunedContent;
+        dropEmpty(msg, 'manualPrunedPaths');
+        dropEmpty(msg, 'restoredModelPaths');
 
         rebuildMessageContent(msg);
         touched += 1;
