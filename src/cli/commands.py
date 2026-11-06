@@ -31,7 +31,7 @@ NEW_CHAT_LABEL = '＋ New chat…'
 REASON_FLAGS = ('-r', '--reason')
 ALIASES = {
     'exit': 'quit', 'q': 'quit', '?': 'help', 'r': 'reply', 'micro': 'edit', 'write': 'edit',
-    'ls': 'files', 'unprune': 'restore', 'log': 'history', 'open': 'chat',
+    'ls': 'files', 'unprune': 'restore', 'log': 'history', 'open': 'chat', 'fix': 'fixprunes',
 }
 
 HELP_ROWS = (
@@ -57,6 +57,7 @@ HELP_ROWS = (
     ('prune <n|path|a-b …> [-r reason]', 'Prune files by their number in files, or by path.'),
     ('restore <n|path …|all|manual>', 'Restore files. all restores every pruned file, manual only the ones you pruned (alias: unprune).'),
     ('aiprune <on|off>', 'Apply or lift every prune the AI asked for.'),
+    ('fixprunes', 'Re-apply every PRUNE payload in the chat and recalculate the pruned totals. Recovers prunes an older build lost (alias: fix).'),
     ('cache', 'Cache state for this label: warm or cold, held prunes, web chat size.'),
     ('flush', 'Apply held prunes now: the next copy starts a fresh web chat.'),
     ('policy <deferred|immediate>', 'Deferred holds prunes while the web chat is warm. Immediate makes every copy with held prunes a fresh chat.'),
@@ -788,6 +789,19 @@ def cmd_aiprune(ctx, args):
     _after_files_change(ctx, thread.set_ai_prunes(args[0].lower() == 'on', ctx.clock()))
 
 
+def cmd_fixprunes(ctx, args):
+    thread = _need_thread(ctx)
+    if thread is None:
+        return
+    _after_files_change(ctx, thread.fix_prunes(ctx.clock()))
+    rows = ctx.file_rows
+    if not rows:
+        return
+    total = format_tokens(sum(row['tokens'] for row in rows))
+    saved = format_tokens(sum(row['prunedTokens'] for row in rows))
+    con.info(f'{len(rows)} file(s), ≈{total} tokens, ≈{saved} pruned.')
+
+
 # ----------------------------------------------------------------------
 # Cache and labels
 # ----------------------------------------------------------------------
@@ -1001,6 +1015,7 @@ HANDLERS = {
     'prune': cmd_prune,
     'restore': cmd_restore,
     'aiprune': cmd_aiprune,
+    'fixprunes': cmd_fixprunes,
     'cache': cmd_cache,
     'flush': cmd_flush,
     'policy': cmd_policy,

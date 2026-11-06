@@ -40,6 +40,9 @@ import {
     attachRootDropTarget
 } from './dragdrop.js';
 import { attachNameReveal, attachFolderNameReveal, hideFolderNameChip } from './folderReveal.js';
+import { repairChatPrunes } from './prune.js';
+import { buildFileIndex, computeTotals, invalidateFileIndex } from './pruneManual.js';
+import { isPruneDrawerOpen, renderPruneDrawer } from './pruneDrawer.js';
 
 const NAMING_SYSTEM_PROMPT = 'You are a helpful assistant. You will be given an excerpt of a conversation containing a user request and the assistant reply to it. Generate a short, one-line title (max 5 words) describing what the exchange is about. Output ONLY the title, no quotes or prefix.';
 const AUTO_NAME_BTN_HTML = '<i data-lucide="zap" class="w-3.5 h-3.5"></i> Auto Name';
@@ -592,6 +595,83 @@ function buildMoveMenuItems(conv, anchorEl, beginRename) {
     return items;
 }
 
+// ---------------------------------------------------------------------------
+// Fix prunes
+// ---------------------------------------------------------------------------
+
+/**
+ * File totals for one thread. The file index cache is shared and keyed to
+ * whatever thread was indexed last, so it is dropped on both sides to keep
+ * this from leaking into the open chat's numbers.
+ */
+function prunedTotals(messages) {
+    invalidateFileIndex();
+    const totals = computeTotals(buildFileIndex(messages));
+    invalidateFileIndex();
+    return totals;
+}
+
+function formatFixReport(report, before, after) {
+    if (report.payloads === 0) {
+        return 'No reply in this chat asked for a prune, so there was nothing to fix.';
+    }
+    const lines = [
+        `Re-applied ${pluralCount(report.payloads, 'prune payload')}.`,
+        `AI-pruned files: ${report.before.toLocaleString()} → ${report.after.toLocaleString()}`,
+        `Pruned tokens: ~${before.saved.toLocaleString()} → ~${after.saved.toLocaleString()} (of ~${after.tokens.toLocaleString()} in files)`,
+        `${pluralCount(report.messages, 'message')} rebuilt.`
+    ];
+    if (report.after > report.before) {
+        lines.push('', 'Recovered files may show as pending while the model cache is warm. Use Apply now on a prune card to send them pruned on the next message.');
+    }
+    return lines.join('\n');
+}
+
+function refreshAfterFix(conv) {
+    if (conv.id !== store.activeConvId) return;
+    renderChat(true);
+    updateTokenCount();
+    if (isPruneDrawerOpen()) renderPruneDrawer();
+}
+
+/**
+ * Rebuilds every AI prune in one thread from the PRUNE payloads it holds and
+ * recalculates the card and drawer totals. Works on any thread, not only the
+ * open one. The prompt cache is left alone, so nothing is sent early.
+ */
+function fixConversationPrunes(conv) {
+    if (!conv) return;
+    if (store.isProcessing && conv.id === store.activeConvId) {
+        alert('Please stop the current generation before fixing prunes in this thread.');
+        return;
+    }
+    if (!Array.isArray(conv.messages)) {
+        alert('This thread is not loaded yet. Open it first, then try again.');
+        return;
+    }
+
+    let report;
+    let before;
+    let after;
+    try {
+        before = prunedTotals(conv.messages);
+        report = repairChatPrunes(conv);
+        after = prunedTotals(conv.messages);
+    } catch (e) {
+        console.error('Fixing prunes failed for', conv.id, e);
+        alert('Fixing prunes failed: ' + ((e && e.message) ? e.message : 'unknown error'));
+        return;
+    }
+
+    // Every card's pruneInfo is rewritten whenever a payload exists, so the
+    // thread is saved even when no message content changed.
+    if (report.payloads > 0) {
+        saveConversationToBackend(conv);
+        refreshAfterFix(conv);
+    }
+    alert(formatFixReport(report, before, after));
+}
+
 function buildConversationMenuItems(conv, anchorEl, beginRename) {
     let nameDisabled = false;
     let nameTitle = 'Generate a title for this thread using the naming model';
@@ -627,6 +707,14 @@ function buildConversationMenuItems(conv, anchorEl, beginRename) {
             onSelect: () => {
                 showPopupMenu(buildMoveMenuItems(conv, anchorEl, beginRename), anchorEl);
                 return 'keep-open';
+            }
+        },
+        {
+            icon: 'scissors',
+            label: 'Fix prunes in this chat',
+            title: 'Re-apply every AI prune in this thread and recalculate its pruned totals',
+            onSelect: () => {
+                fixConversationPrunes(conv);
             }
         },
         {
