@@ -6,6 +6,7 @@ A self-hosted chat interface for any **OpenAI-compatible API**. CombineWebUI has
 
 - **Folders and recents.** The sidebar lists your 10 most recent chats. **All Chats** opens the full history as a nested folder tree with drag and drop or as a chronological list, with search (Ctrl+K).
 - **Multiple responses per turn.** Ask several models the same question and switch between their replies as tabs.
+- **Import chats.** Bring a conversation over from another chat service. Paste each request and reply into its own box, and it becomes a normal thread you can continue with any model. Payload cards, prunes and thinking traces are processed as if the replies had streamed in.
 - **Thinking traces.** Reasoning fields and inline `<think>` blocks are captured and shown in a collapsible panel. You can choose per model whether to replay them into context.
 - **Context pruning.** A drawer for removing large file blocks from earlier messages. AI-requested `PRUNE` payloads are honoured too.
 - **Cache-aware pruning.** New prunes are held back while the target model's prompt cache is warm, then applied once it cools, on a model switch, near the context limit, or on demand. The policy and cache TTL are set per endpoint.

@@ -1863,3 +1863,143 @@ body {
         transition: none !important;
     }
 }
+
+/* Import Chat dialog.
+
+   One card per pasted message. The left border carries the role colour, the
+   same blue / aqua pair the chat nav rail uses for user and assistant. */
+.import-turn {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+    padding: 10px 12px 12px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    border-left-width: 3px;
+    border-radius: 8px;
+    background: rgb(var(--gb-bg));
+    transition: border-color 0.15s ease;
+}
+
+.import-turn-user {
+    border-left-color: rgb(var(--gb-blue-accent));
+}
+
+.import-turn-assistant {
+    border-left-color: rgb(var(--gb-aqua-accent));
+}
+
+.import-turn-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.import-turn-number {
+    min-width: 32px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: rgb(var(--gb-fg-dark));
+}
+
+.import-turn-tokens {
+    margin-left: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    color: rgb(var(--gb-fg-dark));
+    white-space: nowrap;
+}
+
+.import-turn-text {
+    min-height: 110px;
+}
+
+.import-turn-btn {
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: rgb(var(--gb-fg-dark));
+    cursor: pointer;
+    transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.import-turn-btn:hover:not(:disabled) {
+    color: rgb(var(--gb-fg-lightest));
+    background: rgb(var(--gb-bg-light-1));
+}
+
+.import-turn-btn-danger:hover:not(:disabled) {
+    color: rgb(var(--gb-red-accent));
+}
+
+.import-turn-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.import-turn-btn:focus-visible {
+    outline: 2px solid rgb(var(--gb-blue-accent));
+    outline-offset: 1px;
+}
+
+.import-turn-btn svg {
+    width: 14px;
+    height: 14px;
+}
+
+.import-chat-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 140px;
+    padding: 24px;
+    border: 1px dashed rgb(var(--gb-bg-light-2));
+    border-radius: 8px;
+    color: rgb(var(--gb-fg-dark));
+    font-size: 13px;
+    text-align: center;
+}
+
+/* Hidden through its own class rather than Tailwind's `hidden`, for the same
+   cascade-order reason as .composer-bar-empty. */
+.import-chat-warnings {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex-shrink: 0;
+    max-height: 120px;
+    overflow-y: auto;
+    padding: 8px 20px;
+    border-top: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+}
+
+.import-chat-warnings.import-chat-warnings-empty {
+    display: none;
+}
+
+.import-chat-note {
+    color: rgb(var(--gb-yellow-accent));
+}
+
+.import-chat-note-error {
+    color: rgb(var(--gb-red-accent));
+    font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .import-turn,
+    .import-turn-btn {
+        transition: none !important;
+    }
+}

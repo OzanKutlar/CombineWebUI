@@ -19,6 +19,7 @@ import { wireSearchModal, closeSearchModal, isSearchModalOpen } from './search.j
 import { wireTokenCounterModal, closeTokenCounterModal } from './tokenCounterModal.js';
 import { wireComposer, closePasteContextModal } from './composerView.js';
 import { hasStaged } from './composer.js';
+import { wireImportChat, isImportChatOpen, requestCloseImportChat } from './importChatView.js';
 
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -33,6 +34,7 @@ function wireEvents() {
     wireChatsModal();
     wireTokenCounterModal();
     wireComposer();
+    wireImportChat();
 
     // Prune cards and the drawer show cache-deferred state, which changes when
     // a model's cache cools or a different model is selected.
@@ -49,6 +51,11 @@ function wireEvents() {
         // Search can open on top of the Chats modal; Escape backs out of it alone.
         if (isSearchModalOpen()) {
             closeSearchModal();
+            return;
+        }
+        // Asks before discarding pasted messages, so it is handled on its own.
+        if (isImportChatOpen()) {
+            requestCloseImportChat();
             return;
         }
         closeActiveDropdown();
