@@ -15,6 +15,8 @@ import {
 } from './config.js';
 import { clampCacheTtl } from './pruneCache.js';
 import { wireModalTabs } from './modalTabs.js';
+import { el, icon, refreshIcons, buildInput, buildField, buildSwitch, buildEmptyState, nextFieldId } from './settingsDom.js';
+import { loadCreditPanel, saveCreditRates, revealInvalidRate } from './creditSettings.js';
 import { store, persistThinkingPrefs, persistTheme, persistIdentityPrefs, sanitizeIdentityPrefs } from './storage.js';
 import { THEMES, applyTheme, normalizeTheme } from './theme.js';
 import { renderChat } from './chat.js';
@@ -34,7 +36,7 @@ let themeAtOpen = null;
 let pendingTheme = null;
 
 // Category ids shared by the rail buttons (data-panel) and the panel sections.
-const SETTINGS_PANELS = ['endpoints', 'display', 'providers', 'network'];
+const SETTINGS_PANELS = ['endpoints', 'display', 'providers', 'network', 'credits'];
 const DEFAULT_SETTINGS_PANEL = 'endpoints';
 
 let activePanel = DEFAULT_SETTINGS_PANEL;
@@ -55,8 +57,6 @@ const MAX_MODEL_ID_CHARS = 300;
 const MAX_PINNED_MODELS = 2000;
 const INVALID_CLASS = 'form-input-invalid';
 const DEFAULT_SVG_LOGO = '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><circle cx="12" cy="12" r="10"/></svg>';
-
-let fieldIdCounter = 0;
 
 /**
  * One delegated listener for the whole rail, installed once by the shared
@@ -91,27 +91,8 @@ export function switchSettingsPanel(panelId) {
 // DOM helpers
 // ---------------------------------------------------------------------------
 
-function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (typeof text === 'string') node.textContent = text;
-    return node;
-}
-
-function icon(name) {
-    const node = document.createElement('i');
-    node.setAttribute('data-lucide', name);
-    return node;
-}
-
-function refreshIcons(root) {
-    try {
-        if (root) lucide.createIcons({ root });
-        else lucide.createIcons();
-    } catch (e) {
-        console.warn('Failed to render settings icons', e);
-    }
-}
+// el, icon, refreshIcons, buildInput, buildField, buildSwitch and
+// buildEmptyState live in settingsDom.js, shared with the Credits panel.
 
 function plural(count, word) {
     return `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -128,67 +109,6 @@ function buildIconButton(iconName, title, onClick, danger) {
         onClick(btn);
     });
     return btn;
-}
-
-function buildInput(value, options) {
-    const opts = options || {};
-    const multiline = opts.multiline === true;
-    const input = el(multiline ? 'textarea' : 'input', 'form-input' + (opts.mono ? ' form-input-mono' : ''));
-    if (!multiline) input.type = opts.type || 'text';
-    if (opts.placeholder) input.placeholder = opts.placeholder;
-    ['min', 'max', 'step'].forEach(attr => {
-        if (opts[attr] !== undefined) input.setAttribute(attr, String(opts[attr]));
-    });
-    input.value = (value === undefined || value === null) ? '' : String(value);
-    input.spellcheck = false;
-    input.setAttribute('autocomplete', opts.type === 'password' ? 'new-password' : 'off');
-    if (typeof opts.onInput === 'function') {
-        input.addEventListener('input', () => opts.onInput(input.value, input));
-    }
-    return input;
-}
-
-/**
- * A labelled field. The label is a real <label for> when the control holds an
- * input, and plain text otherwise, so clicking a caption never activates the
- * first button of a segmented control.
- */
-function buildField(labelText, control, options) {
-    const opts = options || {};
-    const field = el('div', 'form-field' + (opts.wide ? ' form-field-wide' : ''));
-    const target = control.matches('input, textarea, select')
-        ? control
-        : control.querySelector('input, textarea, select');
-
-    let label;
-    if (target) {
-        if (!target.id) {
-            fieldIdCounter += 1;
-            target.id = 'settings-field-' + fieldIdCounter;
-        }
-        label = el('label', 'form-label', labelText);
-        label.htmlFor = target.id;
-    } else {
-        label = el('span', 'form-label', labelText);
-    }
-
-    field.append(label, control);
-    if (opts.hint) field.appendChild(el('span', 'form-hint', opts.hint));
-    return field;
-}
-
-function buildSwitch(labelText, checked, onChange, title) {
-    const wrap = el('label', 'switch');
-    if (title) wrap.title = title;
-    const input = el('input', 'switch-input');
-    input.type = 'checkbox';
-    input.checked = checked === true;
-    input.addEventListener('change', () => onChange(input.checked));
-    wrap.append(input, el('span', 'switch-track'));
-    if (labelText) wrap.appendChild(el('span', 'switch-label', labelText));
-    // Keeps a click on the switch from also toggling the card it sits in.
-    wrap.addEventListener('click', (e) => e.stopPropagation());
-    return wrap;
 }
 
 function buildSegmented(choices, current, onChange) {
@@ -227,12 +147,6 @@ function buildSection(title, iconName, children) {
     section.appendChild(head);
     children.forEach(child => section.appendChild(child));
     return section;
-}
-
-function buildEmptyState(iconName, title, text) {
-    const box = el('div', 'ep-empty');
-    box.append(icon(iconName), el('p', 'ep-empty-title', title), el('p', 'form-hint', text));
-    return box;
 }
 
 function clearInvalid(input) {
@@ -858,8 +772,7 @@ function buildLogoEditor(group, ctx) {
                 ctx.sync();
             }
         });
-        fieldIdCounter += 1;
-        input.id = 'settings-field-' + fieldIdCounter;
+        input.id = nextFieldId();
 
         const head = el('div', 'ep-field-head');
         const label = el('label', 'form-label', 'Logo');
@@ -1088,6 +1001,8 @@ export async function openSettingsModal() {
         if (!currentSettings.providers) currentSettings.providers = [];
         renderSettingsEndpoints();
         renderSettingsProviderGroups();
+        // Never throws: a failed load shows in the Credits panel and disables its save.
+        await loadCreditPanel();
 
         const prefs = store.thinkingPrefs || {};
         document.getElementById('setting-thinking-show').checked = prefs.show !== false;
@@ -1125,6 +1040,17 @@ export async function saveSettings() {
     const incomplete = endpoints.find(isEndpointIncomplete);
     if (incomplete) {
         revealInvalidEndpoint(incomplete);
+        return;
+    }
+
+    // Saved before the dialog closes, so a bad rate keeps it open on the field.
+    try {
+        await saveCreditRates();
+    } catch (e) {
+        console.error('Credit rates were not saved', e);
+        switchSettingsPanel('credits');
+        revealInvalidRate();
+        alert('Credit rates were not saved: ' + (e && e.message ? e.message : 'unknown error'));
         return;
     }
     endpoints.forEach(normalizeEndpointCacheFields);

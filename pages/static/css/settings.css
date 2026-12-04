@@ -705,6 +705,78 @@ select.form-input {
 }
 
 /* ------------------------------------------------------------------ */
+/* Copilot credit rates (Settings > Credits)                           */
+/* ------------------------------------------------------------------ */
+
+.credit-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+}
+
+.credit-toolbar .form-input {
+    flex: 1;
+}
+
+/* Own class rather than Tailwind's `hidden`, for the same cascade-order
+   reason as .composer-bar-empty in theme.css. */
+.credit-hidden {
+    display: none;
+}
+
+.credit-row {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 14px 14px;
+}
+
+.credit-row-set {
+    border-color: rgb(var(--gb-aqua-accent) / 0.35);
+}
+
+.credit-row-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.credit-row-titles {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+}
+
+.credit-inputs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.credit-unset {
+    flex-shrink: 0;
+    padding: 1px 7px;
+    border-radius: 9999px;
+    border: 1px solid rgb(var(--gb-yellow-accent) / 0.4);
+    background: rgb(var(--gb-yellow-accent) / 0.12);
+    color: rgb(var(--gb-yellow-accent));
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+.credit-row-set .credit-unset {
+    display: none;
+}
+
+.credit-hint {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* ------------------------------------------------------------------ */
 /* Narrow screens and reduced motion                                   */
 /* ------------------------------------------------------------------ */
 

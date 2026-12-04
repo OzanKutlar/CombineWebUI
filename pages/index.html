@@ -379,6 +379,9 @@
                     <button type="button" class="settings-tab" data-panel="network">
                         <i data-lucide="wifi"></i> Network
                     </button>
+                    <button type="button" class="settings-tab" data-panel="credits">
+                        <i data-lucide="coins"></i> Credits
+                    </button>
                 </nav>
 
                 <div id="settings-panels" class="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -481,6 +484,20 @@
                                 <input type="number" id="setting-non-stream-timeout" class="form-input form-input-mono mt-1.5" min="5" placeholder="240">
                                 <p class="text-xs text-gb-fgDark mt-2 leading-relaxed">Maximum time in seconds to wait for a response when streaming is disabled (default: 240s).</p>
                             </div>
+                        </div>
+                    </section>
+
+                    <section class="settings-panel" data-panel="credits">
+                        <div class="px-6 pt-6 pb-3 shrink-0 border-b border-gb-bgLight2">
+                            <h3 class="text-md font-bold text-gb-fgLightest">Copilot Credit Costs</h3>
+                            <p class="text-xs text-gb-fgDark mt-1.5 leading-relaxed">Credits per 1,000,000 tokens for each model, as listed on GitHub&#39;s Copilot models and pricing page. One credit is $0.01. Cached input is the part of a prompt the model&#39;s cache already holds, billed at its own lower rate. Models without rates are not counted toward credit usage.</p>
+                        </div>
+                        <div class="px-6 py-5 overflow-y-auto scrollbar-hide flex-1">
+                            <div class="credit-toolbar">
+                                <input type="text" id="credit-filter" class="form-input" placeholder="Filter models..." autocomplete="off" spellcheck="false">
+                                <div id="credit-copilot-only-slot" class="shrink-0"></div>
+                            </div>
+                            <div id="credit-list" class="flex flex-col gap-3"></div>
                         </div>
                     </section>
 
