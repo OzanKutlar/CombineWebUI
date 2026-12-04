@@ -8,6 +8,12 @@ import { QUOTA_LOW_PERCENT, QUOTA_CRITICAL_PERCENT } from './config.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const CREDITS_SNAPSHOT_ID = 'premium_interactions';
+// Bounds for the workday walks: longer than any billing cycle, and a run-out
+// horizon past which the allowance simply outlasts the cycle.
+const MAX_CYCLE_DAYS = 62;
+const MAX_PROJECTION_DAYS = 400;
+const SATURDAY = 6;
+const SUNDAY = 0;
 
 export function quotaLevel(percentRemaining) {
     const percent = Number(percentRemaining) || 0;
@@ -64,12 +70,43 @@ export function filterDailySince(daily, startKey) {
     return daily.filter(b => b && typeof b.date === 'string' && b.date >= startKey);
 }
 
-/** Days since the cycle started, never below one so a rate cannot explode. */
-export function daysElapsedSince(startKey, now) {
+export function isWorkday(date) {
+    const day = date.getDay();
+    return day !== SATURDAY && day !== SUNDAY;
+}
+
+function startOfDay(date) {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+/** Built from calendar fields, so a daylight-saving change cannot skip or repeat a day. */
+function addDays(date, days) {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+/** How much of `date`'s day has passed, from 0 to 1. */
+function dayFraction(date) {
+    return (date.getTime() - startOfDay(date).getTime()) / DAY_MS;
+}
+
+/**
+ * Mon-Fri days since the cycle started: every earlier workday in full, plus the
+ * elapsed part of today when today is one. Never below one, so the rate cannot
+ * spike at the start of a cycle or over a weekend.
+ */
+export function workdaysElapsedSince(startKey, now) {
     const start = dateFromDayKey(startKey);
     const ref = now || new Date();
     if (!start) return 1;
-    return Math.max(1, (ref.getTime() - start.getTime()) / DAY_MS);
+    const today = startOfDay(ref);
+    let count = 0;
+    let cursor = start;
+    for (let i = 0; i < MAX_CYCLE_DAYS && cursor < today; i++) {
+        if (isWorkday(cursor)) count += 1;
+        cursor = addDays(cursor, 1);
+    }
+    if (isWorkday(today)) count += dayFraction(ref);
+    return Math.max(1, count);
 }
 
 export function describeResetIn(resetDate, now) {
@@ -93,14 +130,35 @@ export function creditParts(inputTokens, cachedTokens, outputTokens, rate) {
     };
 }
 
-export function burnRate(used, days) {
-    return days > 0 ? Math.max(0, Number(used) || 0) / days : 0;
+/** Credits per workday. */
+export function burnRate(used, workdays) {
+    return workdays > 0 ? Math.max(0, Number(used) || 0) / workdays : 0;
 }
 
-export function runOutDate(remaining, ratePerDay, now) {
-    if (!(ratePerDay > 0)) return null;
-    const left = Math.max(0, Number(remaining) || 0);
-    return new Date((now || new Date()).getTime() + (left / ratePerDay) * DAY_MS);
+/**
+ * When `remaining` credits run out at `ratePerWorkday`, spending only on
+ * Mon-Fri. Uses up the rest of today first when today is a workday. Returns
+ * null when the allowance outlasts MAX_PROJECTION_DAYS, or with no spending.
+ */
+export function runOutDate(remaining, ratePerWorkday, now) {
+    if (!(ratePerWorkday > 0)) return null;
+    const ref = now || new Date();
+    let workdaysLeft = Math.max(0, Number(remaining) || 0) / ratePerWorkday;
+
+    if (isWorkday(ref)) {
+        const restOfToday = 1 - dayFraction(ref);
+        if (workdaysLeft <= restOfToday) return new Date(ref.getTime() + workdaysLeft * DAY_MS);
+        workdaysLeft -= restOfToday;
+    }
+
+    let cursor = startOfDay(ref);
+    for (let i = 0; i < MAX_PROJECTION_DAYS; i++) {
+        cursor = addDays(cursor, 1);
+        if (!isWorkday(cursor)) continue;
+        if (workdaysLeft <= 1) return new Date(cursor.getTime() + workdaysLeft * DAY_MS);
+        workdaysLeft -= 1;
+    }
+    return null;
 }
 
 export function turnsLeft(remaining, creditsPerTurn) {

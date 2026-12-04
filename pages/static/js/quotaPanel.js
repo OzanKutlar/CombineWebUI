@@ -10,7 +10,7 @@ import {
     parseResetDate,
     cycleStartKey,
     filterDailySince,
-    daysElapsedSince,
+    workdaysElapsedSince,
     describeResetIn,
     creditParts,
     burnRate,
@@ -268,7 +268,7 @@ function buildSpend(rows, snapshot) {
 
 function describeRunway(snapshot, rate, resetDate, now) {
     const runOut = runOutDate(snapshot.remaining, rate, now);
-    const pace = '≈ ' + formatAmount(rate) + ' credits a day';
+    const pace = '≈ ' + formatAmount(rate) + ' credits per workday (Mon–Fri)';
     if (runOut && resetDate && runOut < resetDate) {
         const early = Math.ceil((resetDate.getTime() - runOut.getTime()) / DAY_MS);
         const when = runOut.toLocaleDateString(undefined, SHORT_DATE);
@@ -282,7 +282,7 @@ function buildRunway(snapshot, startKey, resetDate, now) {
     const section = node('section', 'quota-section');
     section.appendChild(sectionTitle('Runway', 'timer'));
     const line = node('p', 'quota-runway');
-    const rate = burnRate(snapshot.used, daysElapsedSince(startKey, now));
+    const rate = burnRate(snapshot.used, workdaysElapsedSince(startKey, now));
     if (rate <= 0) {
         line.textContent = 'No AI credits used yet this cycle.';
         line.classList.add('quota-runway-ok');
