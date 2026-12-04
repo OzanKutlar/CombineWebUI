@@ -25,6 +25,9 @@ const panel = {
     loaded: false,
     savedJson: '',
     rates: {},
+    // Rates of models hidden in the picker. They get no row, so they are held
+    // here and merged back on save rather than being dropped.
+    keptRates: {},
     filter: '',
     copilotOnly: true,
     rows: []
@@ -55,6 +58,19 @@ function modelsById() {
         if (m && typeof m.id === 'string' && m.id) map.set(m.id, m);
     });
     return map;
+}
+
+function isHiddenModel(modelId) {
+    return Array.isArray(store.hiddenModels) && store.hiddenModels.indexOf(modelId) !== -1;
+}
+
+/** Saved rates of the hidden models among `ids`, so a save never drops them. */
+function keptHiddenRates(ids, rates) {
+    const kept = {};
+    ids.forEach(id => {
+        if (isHiddenModel(id) && rates[id]) kept[id] = rates[id];
+    });
+    return kept;
 }
 
 /** Every listed model plus any id that already has rates, sorted by id. */
@@ -250,10 +266,14 @@ function renderCreditList() {
 
     const models = modelsById();
     const ids = creditModelIds(models, panel.rates);
-    panel.rows = ids.map(id => buildCreditRow(id, models.get(id) || null, panel.rates[id] || null));
+    const shownIds = ids.filter(id => !isHiddenModel(id));
+    panel.keptRates = keptHiddenRates(ids, panel.rates);
+    panel.rows = shownIds.map(id => buildCreditRow(id, models.get(id) || null, panel.rates[id] || null));
 
-    if (panel.rows.length === 0) {
+    if (ids.length === 0) {
         list.appendChild(buildEmptyState('coins', 'No models yet', 'Add an endpoint first. Its models appear here.'));
+    } else if (panel.rows.length === 0) {
+        list.appendChild(buildEmptyState('eye-off', 'All models are hidden', 'Unhide models in the model picker to set their rates.'));
     }
     panel.rows.forEach(row => list.appendChild(row.card));
 
@@ -283,6 +303,7 @@ function renderLoadError(error) {
 /** Loads the saved rates and builds the panel. Never throws; errors show in the panel. */
 export async function loadCreditPanel() {
     panel.loaded = false;
+    panel.keptRates = {};
     panel.filter = '';
     panel.copilotOnly = true;
     wireFilterInput();
@@ -301,7 +322,7 @@ export async function loadCreditPanel() {
 
 /** Rates from every row. Marks bad inputs and throws when any rate is invalid. */
 function collectCreditRates() {
-    const models = {};
+    const models = Object.assign({}, panel.keptRates);
     let badCount = 0;
     panel.rows.forEach(row => {
         Object.values(row.inputs).forEach(input => {
