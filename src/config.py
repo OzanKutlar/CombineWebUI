@@ -90,6 +90,9 @@ class State:
     def __init__(self):
         self.models = None
         self.use_proxy_env = False
+        # The paired copilot-api's /v1 URL. Set by copilot-api's launcher in
+        # embedded mode and None otherwise; the Copilot quota UI is off without it.
+        self.copilot_paired_url = None
 
 
 state = State()
@@ -133,6 +136,11 @@ def _default_model_pricing():
     return {"currency": "USD", "unit": 1000000, "models": {}}
 
 
+def _default_model_credits():
+    # Mirrors CREDIT_UNIT in src/model_credits.py, which imports this module.
+    return {"unit": 1000000, "models": {}}
+
+
 def default_copilot_endpoint():
     return {
         "name": "Copilot",
@@ -152,6 +160,7 @@ _SETTINGS_FACTORIES = (
     ("custom_endpoints", list),
     ("ui_preferences", _default_ui_preferences),
     ("model_pricing", _default_model_pricing),
+    ("model_credits", _default_model_credits),
     ("non_stream_timeout", lambda: DEFAULT_NON_STREAM_TIMEOUT)
 )
 

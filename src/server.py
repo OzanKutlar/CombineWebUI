@@ -31,6 +31,8 @@ from src.history import (
     save_conversation,
     save_history_index
 )
+from src.copilot_quota import fetch_usage, normalize_quota, paired_url
+from src.model_credits import CREDIT_UNIT, clean_credit_map, credit_config
 from src.token_counter import calculate_all_chat_tokens
 from src.utils import HTTPError, count_messages_tokens
 
@@ -50,7 +52,7 @@ CACHE_TTL_MAX_SECONDS = 3600
 
 # Sections with dedicated endpoints. The settings modal posts back the copy it
 # loaded when it opened, which must never overwrite newer values.
-PROTECTED_SETTINGS_KEYS = ("model_pricing", "ui_preferences", COPILOT_SEED_FLAG)
+PROTECTED_SETTINGS_KEYS = ("model_pricing", "model_credits", "ui_preferences", COPILOT_SEED_FLAG)
 
 app = FastAPI(title="CombineWebUI")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -383,6 +385,50 @@ async def put_model_pricing(request: Request):
         return _error("Failed to save pricing", 500)
     broadcast_event("model_pricing_updated", pricing)
     return _ok(model_pricing=pricing)
+
+
+@app.get("/v1/model_credits")
+async def get_model_credits():
+    return JSONResponse(credit_config(load_settings()))
+
+
+@app.put("/v1/model_credits")
+async def put_model_credits(request: Request):
+    data = await _json_body(request)
+    if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
+        return _error("Expected an object with a 'models' map", 400)
+    try:
+        models = clean_credit_map(data["models"])
+    except ValueError as e:
+        return _error(f"Invalid credit rates: {e}", 400)
+    settings = load_settings()
+    credits = {"unit": CREDIT_UNIT, "models": models}
+    settings["model_credits"] = credits
+    if not save_settings(settings):
+        return _error("Failed to save credit rates", 500)
+    broadcast_event("model_credits_updated", credits)
+    return _ok(model_credits=credits)
+
+
+# ---------------------------------------------------------------------------
+# Copilot quota (only when paired with copilot-api)
+# ---------------------------------------------------------------------------
+
+@app.get("/v1/copilot/quota")
+async def copilot_quota():
+    # Off unless CombineWebUI runs through copilot-api, so a standalone
+    # install never shows Copilot quota UI.
+    base_url = paired_url()
+    if base_url is None:
+        return JSONResponse({"available": False, "reason": "not_paired"})
+    raw = await fetch_usage(base_url)
+    try:
+        quota = normalize_quota(raw)
+    except ValueError as e:
+        raise HTTPError(f"copilot-api returned a quota this version cannot read: {e}", 502) from e
+    body = {"available": True}
+    body.update(quota)
+    return JSONResponse(body)
 
 
 # ---------------------------------------------------------------------------
