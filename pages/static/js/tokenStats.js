@@ -84,6 +84,25 @@ export function filterDaily(daily, rangeKey, now) {
     return daily.filter(b => b && typeof b.date === 'string' && b.date >= start);
 }
 
+// Copilot credit rates are credits per this many tokens. Mirrors CREDIT_UNIT
+// in src/model_credits.py.
+export const CREDIT_UNIT = 1000000;
+
+/**
+ * Copilot AI credits for a set of tokens. Cached input is billed at its own
+ * rate and can never exceed the input it is part of. Mirrors _credits_for in
+ * src/token_counter.py.
+ */
+export function computeCredits(inputTokens, cachedTokens, outputTokens, rate) {
+    if (!rate || typeof rate !== 'object') return 0;
+    const input = Math.max(0, Number(inputTokens) || 0);
+    const cached = Math.min(input, Math.max(0, Number(cachedTokens) || 0));
+    const output = Math.max(0, Number(outputTokens) || 0);
+    return ((input - cached) * (Number(rate.input) || 0)
+        + cached * (Number(rate.cached_input) || 0)
+        + output * (Number(rate.output) || 0)) / CREDIT_UNIT;
+}
+
 export function computeCost(inputTokens, outputTokens, price) {
     if (!price || typeof price !== 'object') return 0;
     const inRate = Number(price.input) || 0;
@@ -97,7 +116,7 @@ export function computeCost(inputTokens, outputTokens, price) {
  * Folds a set of day buckets into per-model rows matching the shape the
  * all-time `by_model` payload already uses, so both feed the same renderer.
  */
-export function aggregateModels(buckets, modelIndex, pricing) {
+export function aggregateModels(buckets, modelIndex, pricing, creditRates) {
     const totals = new Map();
 
     (buckets || []).forEach(bucket => {
@@ -108,23 +127,26 @@ export function aggregateModels(buckets, modelIndex, pricing) {
             if (!row) return;
             let agg = totals.get(modelId);
             if (!agg) {
-                agg = { input: 0, output: 0, turns: 0, saved: 0 };
+                agg = { input: 0, output: 0, turns: 0, saved: 0, cached: 0 };
                 totals.set(modelId, agg);
             }
             agg.input += Number(row.input) || 0;
             agg.output += Number(row.output) || 0;
             agg.turns += Number(row.turns) || 0;
             agg.saved += Number(row.saved) || 0;
+            agg.cached += Number(row.cached) || 0;
         });
     });
 
     const priceModels = (pricing && pricing.models) || {};
+    const creditModels = (creditRates && creditRates.models) || {};
     const index = modelIndex || {};
     const rows = [];
 
     totals.forEach((agg, modelId) => {
         const meta = index[modelId] || {};
         const price = priceModels[modelId];
+        const rate = creditModels[modelId];
         rows.push({
             model_id: modelId,
             provider_id: meta.provider_id || 'other',
@@ -136,7 +158,10 @@ export function aggregateModels(buckets, modelIndex, pricing) {
             saved_tokens: agg.saved,
             turns: agg.turns,
             cost: computeCost(agg.input, agg.output, price),
-            has_price: Boolean(price)
+            has_price: Boolean(price),
+            cached_tokens: agg.cached,
+            credits: computeCredits(agg.input, agg.cached, agg.output, rate),
+            has_credit_rate: Boolean(rate)
         });
     });
 
@@ -189,7 +214,10 @@ export function totalsFromRows(rows) {
         turns: 0,
         cost: 0,
         models: 0,
-        priced: 0
+        priced: 0,
+        cached: 0,
+        credits: 0,
+        credited: 0
     };
 
     (rows || []).forEach(row => {
@@ -200,6 +228,9 @@ export function totalsFromRows(rows) {
         totals.cost += row.cost || 0;
         totals.models += 1;
         if (row.has_price) totals.priced += 1;
+        totals.cached += row.cached_tokens || 0;
+        totals.credits += row.credits || 0;
+        if (row.has_credit_rate) totals.credited += 1;
     });
 
     totals.total = totals.input + totals.output;

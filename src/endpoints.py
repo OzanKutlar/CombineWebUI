@@ -112,6 +112,24 @@ def is_endpoint_enabled(endpoint):
     return isinstance(endpoint, dict) and endpoint.get("enabled", True) is not False
 
 
+# Prompt-cache lifetime, configured per endpoint. Mirrors pages/static/js/config.js.
+DEFAULT_CACHE_TTL_SECONDS = 300
+CACHE_TTL_MIN_SECONDS = 30
+CACHE_TTL_MAX_SECONDS = 3600
+
+
+def endpoint_cache_ttl(endpoint):
+    """The endpoint's prompt-cache lifetime in seconds, clamped; the default when unset or invalid."""
+    raw = endpoint.get("cache_ttl_seconds", DEFAULT_CACHE_TTL_SECONDS) if isinstance(endpoint, dict) else None
+    if raw is None or isinstance(raw, bool):
+        return DEFAULT_CACHE_TTL_SECONDS
+    try:
+        value = int(float(raw))
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_CACHE_TTL_SECONDS
+    return min(max(value, CACHE_TTL_MIN_SECONDS), CACHE_TTL_MAX_SECONDS)
+
+
 def _configured_endpoints():
     """Active endpoints with a URL. Inactive ones keep their settings but are never contacted."""
     endpoints = load_settings().get("custom_endpoints", [])

@@ -13,7 +13,9 @@ from src.config import (
     state
 )
 from src.utils import get_tokenizer
+from src.endpoints import DEFAULT_CACHE_TTL_SECONDS, endpoint_cache_ttl
 from src.history import get_all_history, atomic_write_json
+from src.model_credits import CREDIT_UNIT, credit_config
 from src.prune_core import all_model_prune_paths, build_content_for_paths
 
 # Bumping this invalidates every cached entry at once. Change it whenever the
@@ -22,8 +24,9 @@ from src.prune_core import all_model_prune_paths, build_content_for_paths
 # billed estimate that counts each message in the form it had at the time;
 # version 4 also counts responses on inactive branches of the message tree;
 # version 5 bills the prune forms each turn recorded as actually sent;
-# version 6 reads the per-reply prune sources (modelPrunes).
-TOKEN_CACHE_VERSION = 6
+# version 6 reads the per-reply prune sources (modelPrunes); version 7 also
+# estimates the cached share of each turn's input from the endpoint cache TTL.
+TOKEN_CACHE_VERSION = 7
 TOKEN_CACHE_PATH = APP_DIR / "token_counter_cache.json"
 
 # tiktoken encodes in Rust and releases the GIL, so a small pool is a real
@@ -295,6 +298,18 @@ def _cost_for(input_tokens: int, output_tokens: int, price) -> float:
     return (input_tokens / PRICE_UNIT) * inp_rate + (output_tokens / PRICE_UNIT) * out_rate
 
 
+def _credits_for(input_tokens: int, cached_tokens: int, output_tokens: int, rate) -> float:
+    """Copilot AI credits for a set of tokens. Mirrors computeCredits in tokenStats.js."""
+    if not isinstance(rate, dict):
+        return 0.0
+    total_input = max(input_tokens, 0)
+    cached = min(max(cached_tokens, 0), total_input)
+    uncached = total_input - cached
+    return (uncached * float(rate.get("input", 0.0) or 0.0)
+            + cached * float(rate.get("cached_input", 0.0) or 0.0)
+            + max(output_tokens, 0) * float(rate.get("output", 0.0) or 0.0)) / CREDIT_UNIT
+
+
 def _project_message(msg: dict, depth: int) -> dict:
     """Token-relevant projection of one message, including any stashed
     alternatives, so adding or switching a response invalidates the cache."""
@@ -331,7 +346,7 @@ def _project_variant(variant: dict, depth: int) -> dict:
     return projection
 
 
-def _conversation_fingerprint(conv: dict, preserve_key: str = "") -> str:
+def _conversation_fingerprint(conv: dict, preserve_key: str = "", ttl_key: str = "") -> str:
     """SHA-256 over only the token-relevant projection of a conversation.
 
     Volatile fields (title, folderId, reasoningExpanded, derived
@@ -347,6 +362,9 @@ def _conversation_fingerprint(conv: dict, preserve_key: str = "") -> str:
     h.update(str(TOKEN_CACHE_VERSION).encode("utf-8"))
     h.update(b"\x1d")
     h.update(preserve_key.encode("utf-8"))
+    h.update(b"\x1d")
+    # Cache TTLs decide which input counts as cached, so changing one recounts.
+    h.update(ttl_key.encode("utf-8"))
     h.update(b"\x1d")
     h.update(str(_conversation_fallback_ts(conv)).encode("utf-8"))
     h.update(b"\x1d")
@@ -422,6 +440,33 @@ def _preserve_key(preserve_models: frozenset) -> str:
     invalidate cached counts rather than silently leaving them stale.
     """
     return "|".join(sorted(preserve_models))
+
+
+def _model_cache_ttls() -> dict:
+    """{model_id: cache TTL seconds} from the model catalogue, by public and raw id.
+
+    Models missing from the catalogue fall back to the default when counted.
+    """
+    ttls = {}
+    models = state.models.get("data", []) if isinstance(state.models, dict) else []
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        ttl = endpoint_cache_ttl(model.get("_custom_endpoint"))
+        for key in (model.get("id"), model.get("_raw_model_id")):
+            if isinstance(key, str) and key:
+                ttls.setdefault(key, ttl)
+    return ttls
+
+
+def _ttl_key(ttl_map: dict) -> str:
+    """Stable digest of the non-default TTLs, folded into every cache fingerprint.
+
+    Only non-default entries count, so the catalogue loading or a new model
+    appearing does not force a recount on its own.
+    """
+    entries = (f"{model_id}={ttl}" for model_id, ttl in ttl_map.items() if ttl != DEFAULT_CACHE_TTL_SECONDS)
+    return "|".join(sorted(entries))
 
 
 def _coerce_text(value) -> str:
@@ -636,9 +681,39 @@ def _iter_inactive_branches(messages: list, start: int = 0, depth: int = 0):
             yield from _iter_inactive_branches(path, idx + 1, depth + 1)
 
 
-def count_conversation_tokens(conv: dict, preserve_models: frozenset = frozenset()) -> dict:
+def _send_ts(msg: dict) -> int:
+    """When a reply was requested, in epoch ms, or 0 when it was never recorded.
+
+    Deliberately no conversation-level fallback: undated turns would all share
+    one timestamp and look like a perfectly warm cache.
+    """
+    raw = msg.get("ts")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return int(raw)
+    return 0
+
+
+def _cached_estimate(previous, sent_at: int, input_tokens: int, prune_cursor: int, ttl_ms: int) -> int:
+    """Input tokens of this turn the prompt cache most likely already held.
+
+    The previous request to the same model counts as cached when it went out
+    within the cache TTL and no prune has rewritten the prefix since. Anything
+    uncertain counts as uncached, so the estimate errs towards more credits.
+    """
+    if previous is None or sent_at <= 0:
+        return 0
+    prev_sent_at, prev_input, prev_cursor = previous
+    if prev_sent_at <= 0 or prev_cursor != prune_cursor:
+        return 0
+    gap = sent_at - prev_sent_at
+    if gap < 0 or gap > ttl_ms:
+        return 0
+    return min(prev_input, input_tokens)
+
+
+def count_conversation_tokens(conv: dict, preserve_models: frozenset = frozenset(), ttl_map=None) -> dict:
     """Walks one conversation, returning
-    {model_id: {day_key: {input, output, turns, saved}}}.
+    {model_id: {day_key: {input, output, turns, saved, cached}}}.
 
     The active path is counted first. Every inactive response in the message
     tree was a real, billed request too, so each is then walked as its own
@@ -652,7 +727,8 @@ def count_conversation_tokens(conv: dict, preserve_models: frozenset = frozenset
 
     fallback_ms = _conversation_fallback_ts(conv)
     token_cache = {}
-    _walk_path(messages, fallback_ms, preserve_models, result, 0, token_cache)
+    ttls = ttl_map if isinstance(ttl_map, dict) else {}
+    _walk_path(messages, fallback_ms, preserve_models, result, 0, token_cache, ttls)
 
     # Holding every path keeps its synthesized variant messages alive, so no
     # id() used as a key in the shared token cache can be reused by another
@@ -661,7 +737,7 @@ def count_conversation_tokens(conv: dict, preserve_models: frozenset = frozenset
     branches = itertools.islice(_iter_inactive_branches(messages), MAX_BRANCH_PATHS)
     for path, fork_index in branches:
         keepalive.append(path)
-        _walk_path(path, fallback_ms, preserve_models, result, fork_index, token_cache)
+        _walk_path(path, fallback_ms, preserve_models, result, fork_index, token_cache, ttls)
 
     if len(keepalive) >= MAX_BRANCH_PATHS:
         logger.warn(
@@ -672,7 +748,7 @@ def count_conversation_tokens(conv: dict, preserve_models: frozenset = frozenset
 
 
 def _walk_path(messages: list, fallback_ms: int, preserve_models: frozenset,
-               result: dict, count_from: int, token_cache: dict) -> None:
+               result: dict, count_from: int, token_cache: dict, ttl_map: dict) -> None:
     """Walks one linear path, adding turns at or after `count_from` into
     `result` as {model_id: {day_key: {input, output, turns, saved}}}.
 
@@ -703,6 +779,8 @@ def _walk_path(messages: list, fallback_ms: int, preserve_models: frozenset,
     running = {}
     saved_running = {}
     active_encoders = {}
+    # model_id -> (sent_at, input_tokens, prune cursor) of the last counted request.
+    last_send = {}
 
     def tokens_for(index, message, enc_name, encoder, pruned_form):
         # Keyed by object identity rather than index, so a prefix shared
@@ -770,18 +848,24 @@ def _walk_path(messages: list, fallback_ms: int, preserve_models: frozenset,
             output_tokens = _count_output_tokens(msg, encoder)
             day = _day_key(_message_timestamp(msg, fallback_ms))
 
+            sent_at = _send_ts(msg)
+            ttl_ms = ttl_map.get(model_id, DEFAULT_CACHE_TTL_SECONDS) * 1000
+            cached_tokens = _cached_estimate(last_send.get(model_id), sent_at, input_tokens, cursor, ttl_ms)
+            last_send[model_id] = (sent_at, input_tokens, cursor)
+
             days = result.get(model_id)
             if days is None:
                 days = {}
                 result[model_id] = days
             row = days.get(day)
             if row is None:
-                row = {"input": 0, "output": 0, "turns": 0, "saved": 0}
+                row = {"input": 0, "output": 0, "turns": 0, "saved": 0, "cached": 0}
                 days[day] = row
 
             row["input"] += input_tokens
             row["output"] += output_tokens
             row["saved"] += saved_tokens
+            row["cached"] += cached_tokens
             row["turns"] += 1
 
         # An errored reply is filtered out of the replay history, so it never
@@ -794,14 +878,14 @@ def _walk_path(messages: list, fallback_ms: int, preserve_models: frozenset,
             running[enc_name] += tokens_for(idx, msg, enc_name, encoder, idx in switched)
 
 
-def _partition_conversations(conversations, cache, force, preserve_key=""):
+def _partition_conversations(conversations, cache, force, preserve_key="", ttl_key=""):
     """Splits conversations into cache hits and entries needing a recount."""
     hits = []
     misses = []
 
     for conv in conversations:
         conv_id = str(conv.get("id") or "")
-        fingerprint = _conversation_fingerprint(conv, preserve_key)
+        fingerprint = _conversation_fingerprint(conv, preserve_key, ttl_key)
         entry = cache.get(conv_id) if (conv_id and not force) else None
 
         if entry and entry.get("hash") == fingerprint and isinstance(entry.get("models"), dict):
@@ -812,7 +896,7 @@ def _partition_conversations(conversations, cache, force, preserve_key=""):
     return hits, misses
 
 
-def _recount_misses(misses, preserve_models=frozenset()):
+def _recount_misses(misses, preserve_models=frozenset(), ttl_map=None):
     """Recounts changed conversations across a bounded worker pool."""
     computed = []
     if not misses:
@@ -821,7 +905,7 @@ def _recount_misses(misses, preserve_models=frozenset()):
     workers = min(MAX_COUNT_WORKERS, len(misses))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [
-            (conv_id, fingerprint, pool.submit(count_conversation_tokens, conv, preserve_models))
+            (conv_id, fingerprint, pool.submit(count_conversation_tokens, conv, preserve_models, ttl_map))
             for conv_id, fingerprint, conv in misses
         ]
         for idx, (conv_id, fingerprint, future) in enumerate(futures, start=1):
@@ -855,15 +939,17 @@ def _accumulate(entries):
                 out = int(row.get("output", 0) or 0)
                 turns = int(row.get("turns", 0) or 0)
                 saved = int(row.get("saved", 0) or 0)
+                cached = int(row.get("cached", 0) or 0)
 
                 agg = per_model.get(model_id)
                 if agg is None:
-                    agg = {"input": 0, "output": 0, "turns": 0, "saved": 0}
+                    agg = {"input": 0, "output": 0, "turns": 0, "saved": 0, "cached": 0}
                     per_model[model_id] = agg
                 agg["input"] += inp
                 agg["output"] += out
                 agg["turns"] += turns
                 agg["saved"] += saved
+                agg["cached"] += cached
 
                 if not day:
                     undated_turns += turns
@@ -875,12 +961,13 @@ def _accumulate(entries):
                     daily_map[day] = day_models
                 drow = day_models.get(model_id)
                 if drow is None:
-                    drow = {"input": 0, "output": 0, "turns": 0, "saved": 0}
+                    drow = {"input": 0, "output": 0, "turns": 0, "saved": 0, "cached": 0}
                     day_models[model_id] = drow
                 drow["input"] += inp
                 drow["output"] += out
                 drow["turns"] += turns
                 drow["saved"] += saved
+                drow["cached"] += cached
 
     return per_model, daily_map, undated_turns
 
@@ -899,12 +986,16 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
     price_models = pricing["models"]
     preserve_models = _preserve_models(settings)
     preserve_key = _preserve_key(preserve_models)
+    credit_rates = credit_config(settings)
+    credit_models = credit_rates["models"]
+    ttl_map = _model_cache_ttls()
+    ttl_key = _ttl_key(ttl_map)
 
     history_data = get_all_history()
     conversations = [c for c in history_data.get("conversations", []) if isinstance(c, dict)]
 
     cache = {} if force else _load_cache()
-    hits, misses = _partition_conversations(conversations, cache, force, preserve_key)
+    hits, misses = _partition_conversations(conversations, cache, force, preserve_key, ttl_key)
 
     mode = "forced rebuild" if force else "cached"
     logger.info(
@@ -912,7 +1003,7 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
         f"[{mode}] ({len(hits)} cached, {len(misses)} changed)..."
     )
 
-    computed = _recount_misses(misses, preserve_models)
+    computed = _recount_misses(misses, preserve_models, ttl_map)
 
     # Only raw per-model, per-day counts are persisted. Provider attribution
     # and pricing are derived below on every run, so settings edits apply
@@ -935,6 +1026,8 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
     total_turns = 0
     total_saved = 0
     total_cost = 0.0
+    total_cached = 0
+    total_credits = 0.0
 
     for model_id, agg in per_model.items():
         prov_info = resolve_model_provider(model_id, settings)
@@ -945,6 +1038,9 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
         saved = agg.get("saved", 0)
         price = price_models.get(model_id)
         cost = _cost_for(inp, out, price)
+        cached = agg.get("cached", 0)
+        credit_rate = credit_models.get(model_id)
+        credit_total = _credits_for(inp, cached, out, credit_rate)
 
         logger.info(f"[Token Counter] Model '{model_id}' (Provider: {prov_info['name']}) \u00b7 {turns} turn(s)")
 
@@ -965,7 +1061,10 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
             "saved_tokens": saved,
             "turns": turns,
             "cost": cost,
-            "has_price": bool(price)
+            "has_price": bool(price),
+            "cached_tokens": cached,
+            "credits": credit_total,
+            "has_credit_rate": bool(credit_rate)
         }
 
         prov = by_provider.get(prov_id)
@@ -980,6 +1079,8 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
                 "saved_tokens": 0,
                 "turns": 0,
                 "cost": 0.0,
+                "cached_tokens": 0,
+                "credits": 0.0,
                 "model_count": 0
             }
             by_provider[prov_id] = prov
@@ -989,6 +1090,8 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
         prov["saved_tokens"] += saved
         prov["turns"] += turns
         prov["cost"] += cost
+        prov["cached_tokens"] += cached
+        prov["credits"] += credit_total
         prov["model_count"] += 1
 
         total_input += inp
@@ -996,6 +1099,8 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
         total_turns += turns
         total_saved += saved
         total_cost += cost
+        total_cached += cached
+        total_credits += credit_total
 
     # Entries for conversations that no longer exist are dropped here, so the
     # cache cannot grow unbounded as chats are deleted.
@@ -1027,13 +1132,16 @@ def calculate_all_chat_tokens(force: bool = False) -> dict:
             "saved_tokens": total_saved,
             "conversations": len(conversations),
             "turns": total_turns,
-            "cost": total_cost
+            "cost": total_cost,
+            "cached_tokens": total_cached,
+            "credits": total_credits
         },
         "by_provider": providers_list,
         "by_model": models_list,
         "model_index": model_index,
         "daily": daily_list,
         "pricing": pricing,
+        "credit_rates": credit_rates,
         "cache": {
             "hits": len(hits),
             "misses": len(misses),

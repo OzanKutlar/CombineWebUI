@@ -20,7 +20,7 @@ from src.config import (
     save_settings,
     state
 )
-from src.endpoints import cache_models, create_chat_completions, is_endpoint_enabled, is_metered
+from src.endpoints import cache_models, create_chat_completions, endpoint_cache_ttl, is_endpoint_enabled, is_metered
 from src.events import broadcast_event, event_broadcaster
 from src.history import (
     delete_conversation,
@@ -44,11 +44,9 @@ PRICE_UNIT = 1000000
 MAX_PRICED_MODELS = 5000
 
 # Cache-aware pruning, configured per endpoint. Mirrors pages/static/js/config.js.
+# The cache TTL clamp lives in src.endpoints, shared with the token counter.
 PRUNE_POLICIES = ("deferred", "immediate")
 DEFAULT_PRUNE_POLICY = "deferred"
-DEFAULT_CACHE_TTL_SECONDS = 300
-CACHE_TTL_MIN_SECONDS = 30
-CACHE_TTL_MAX_SECONDS = 3600
 
 # Sections with dedicated endpoints. The settings modal posts back the copy it
 # loaded when it opened, which must never overwrite newer values.
@@ -161,17 +159,6 @@ def _prune_policy(endpoint):
     return value if value in PRUNE_POLICIES else DEFAULT_PRUNE_POLICY
 
 
-def _cache_ttl(endpoint):
-    raw = endpoint.get("cache_ttl_seconds", DEFAULT_CACHE_TTL_SECONDS)
-    if raw is None or isinstance(raw, bool):
-        return DEFAULT_CACHE_TTL_SECONDS
-    try:
-        value = int(float(raw))
-    except (TypeError, ValueError, OverflowError):
-        return DEFAULT_CACHE_TTL_SECONDS
-    return min(max(value, CACHE_TTL_MIN_SECONDS), CACHE_TTL_MAX_SECONDS)
-
-
 def _public_model(model, providers):
     model_id = str(model.get("id"))
     raw_id = str(model.get("_raw_model_id") or model_id)
@@ -197,7 +184,7 @@ def _public_model(model, providers):
         "is_metered": metered,
         "stream_enabled": endpoint.get("stream", True) is not False,
         "prune_policy": _prune_policy(endpoint),
-        "cache_ttl_seconds": _cache_ttl(endpoint)
+        "cache_ttl_seconds": endpoint_cache_ttl(endpoint)
     }
 
 

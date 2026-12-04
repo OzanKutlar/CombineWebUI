@@ -12,7 +12,8 @@ import {
     computeCost,
     rangeLabel,
     rangeNote,
-    PRICE_UNIT
+    PRICE_UNIT,
+    CREDIT_UNIT
 } from './tokenStats.js';
 
 /**
@@ -49,7 +50,8 @@ const view = {
     modelFilter: '',
     priceFilter: '',
     data: null,
-    pricing: { currency: 'USD', unit: PRICE_UNIT, models: {} }
+    pricing: { currency: 'USD', unit: PRICE_UNIT, models: {} },
+    credits: { unit: CREDIT_UNIT, models: {} }
 };
 
 let switchPanel = null;
@@ -120,7 +122,8 @@ function currentModelRows() {
     return aggregateModels(
         filterDaily(data.daily, view.range),
         data.model_index || {},
-        view.pricing
+        view.pricing,
+        view.credits
     );
 }
 
@@ -724,6 +727,9 @@ export async function fetchAndRenderTokenCounter(force = false) {
 
         if (data.pricing && typeof data.pricing === 'object') {
             view.pricing = data.pricing;
+        }
+        if (data.credit_rates && typeof data.credit_rates === 'object') {
+            view.credits = data.credit_rates;
         }
 
         // An older server has no dated buckets; fall back rather than throw.
