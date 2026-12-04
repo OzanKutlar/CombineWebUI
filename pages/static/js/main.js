@@ -4,7 +4,7 @@ import { initTheme, applyTheme } from './theme.js';
 import { applyActiveTokenLimit, updateTokenCount } from './tokens.js';
 import { wireConfirmModal, showConfirmModal } from './modals.js';
 import { fetchModels, openModelModal, closeModelModal, toggleShowHiddenModels } from './models.js';
-import { openSettingsModal, closeSettingsModal, addEndpoint, addProviderGroup, saveSettings } from './settings.js';
+import { openSettingsModal, closeSettingsModal, addEndpoint, addProviderGroup, saveSettings, switchSettingsPanel } from './settings.js';
 import { renderSidebar, initConversations, createNewChat, createNewFolder, saveConversations, startAutoNaming, startAutoFolder, setSidebarViewMode, wireChatsModal, closeChatsModal } from './sidebar.js';
 import { wireAutoFolderModal, closeAutoFolderModal } from './autoFolderModal.js';
 import { wireSaveProgressModal, closeSaveProgressModal, isSaveProgressActive } from './saveProgress.js';
@@ -13,13 +13,15 @@ import { wireChatNav } from './chatNav.js';
 import { closeActiveDropdown } from './messageActions.js';
 import { closePopupMenu } from './popupMenu.js';
 import { wirePruneDrawer, closePruneDrawer, isPruneDrawerOpen, renderPruneDrawer } from './pruneDrawer.js';
-import { PRUNE_PENDING_EVENT } from './config.js';
+import { PRUNE_PENDING_EVENT, OPEN_CREDIT_SETTINGS_EVENT } from './config.js';
 import { wireCodeBlocks } from './codeblock.js';
 import { wireSearchModal, closeSearchModal, isSearchModalOpen } from './search.js';
 import { wireTokenCounterModal, closeTokenCounterModal } from './tokenCounterModal.js';
 import { wireComposer, closePasteContextModal } from './composerView.js';
 import { hasStaged } from './composer.js';
 import { wireImportChat, isImportChatOpen, requestCloseImportChat } from './importChatView.js';
+import { wireCopilotQuota } from './copilotQuota.js';
+import { wireQuotaMeter } from './quotaMeter.js';
 
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -35,6 +37,17 @@ function wireEvents() {
     wireTokenCounterModal();
     wireComposer();
     wireImportChat();
+    wireQuotaMeter();
+
+    // The Copilot tab's Set credit rates links land on Settings > Credits.
+    // openSettingsModal picks its default tab before its first await, so the
+    // switch made right after it wins.
+    window.addEventListener(OPEN_CREDIT_SETTINGS_EVENT, () => {
+        closeTokenCounterModal();
+        const opening = openSettingsModal();
+        switchSettingsPanel('credits');
+        opening.catch(e => console.error('Failed to open Settings on the Credits tab', e));
+    });
 
     // Prune cards and the drawer show cache-deferred state, which changes when
     // a model's cache cools or a different model is selected.
@@ -251,6 +264,10 @@ async function initializeApp() {
     lucide.createIcons();
 
     initRealtimeSync();
+
+    // After fetchModels, so replies can be told apart as Copilot or not. Not
+    // awaited: the quota must never hold up the page, and it never rejects.
+    wireCopilotQuota();
 }
 
 initializeApp().catch(e => {

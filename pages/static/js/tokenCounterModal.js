@@ -3,6 +3,9 @@ import { createModelAvatar, createProviderLogoImg } from './avatar.js';
 import { wireModalTabs } from './modalTabs.js';
 import { renderBarChart } from './chart.js';
 import { readThemeColor, THEME_EVENT } from './theme.js';
+import { QUOTA_UPDATED_EVENT } from './config.js';
+import { getQuotaState, isQuotaShown, refreshQuota } from './copilotQuota.js';
+import { renderQuotaPanel } from './quotaPanel.js';
 import {
     filterDaily,
     aggregateModels,
@@ -24,7 +27,8 @@ import {
  * instant and never costs a round trip.
  */
 
-const PANELS = ['overview', 'trends', 'providers', 'models', 'pricing'];
+const PANELS = ['overview', 'trends', 'providers', 'models', 'pricing', 'copilot'];
+const COPILOT_PANEL = 'copilot';
 const DEFAULT_PANEL = 'overview';
 const RANGE_PANELS = ['overview', 'providers', 'models'];
 const TOP_MODEL_COUNT = 5;
@@ -683,8 +687,26 @@ function renderCacheInfo() {
     target.textContent = parts.join(' \u00b7 ');
 }
 
+function renderCopilotPanel() {
+    renderQuotaPanel(el('tc-copilot-body'), el('tc-copilot-sub'), {
+        quota: getQuotaState(),
+        daily: hasDaily() ? view.data.daily : [],
+        modelIndex: (view.data && view.data.model_index) || {},
+        pricing: view.pricing,
+        credits: view.credits,
+        now: new Date()
+    });
+}
+
 function renderActivePanel() {
     updateChrome();
+
+    // The quota part works before the token data arrives, so it renders first.
+    if (view.activePanel === COPILOT_PANEL) {
+        renderCopilotPanel();
+        if (view.data) renderCacheInfo();
+        return;
+    }
 
     if (!view.data) return;
 
@@ -763,11 +785,19 @@ function wireTabs() {
             view.activePanel = panelId;
             // Rendered after the panel is visible, so the chart can measure it.
             renderActivePanel();
+            // Never rejects; the update event repaints the tab.
+            if (panelId === COPILOT_PANEL) refreshQuota();
         }
     });
 }
 
-export function openTokenCounterModal() {
+/** The panel to open on: a known id, but never the Copilot tab while it is hidden. */
+function startPanel(panel) {
+    const wanted = (typeof panel === 'string' && PANELS.indexOf(panel) !== -1) ? panel : DEFAULT_PANEL;
+    return (wanted === COPILOT_PANEL && !isQuotaShown()) ? DEFAULT_PANEL : wanted;
+}
+
+export function openTokenCounterModal(panel) {
     const modal = el('token-counter-modal');
     const box = el('token-counter-modal-box');
     if (!modal || !box) return;
@@ -777,8 +807,9 @@ export function openTokenCounterModal() {
     box.classList.add('translate-y-0');
 
     if (!switchPanel) wireTabs();
-    view.activePanel = DEFAULT_PANEL;
-    if (switchPanel) switchPanel(DEFAULT_PANEL);
+    const first = startPanel(panel);
+    view.activePanel = first;
+    if (switchPanel) switchPanel(first);
 
     fetchAndRenderTokenCounter(false);
 }
@@ -793,6 +824,19 @@ export function closeTokenCounterModal() {
     box.classList.add('translate-y-8');
 }
 
+/** The Copilot tab exists only while the quota has something to show. */
+function syncCopilotTab() {
+    const tab = el('tc-copilot-tab');
+    const available = isQuotaShown();
+    if (tab) tab.classList.toggle('quota-hidden', !available);
+    if (!available && view.activePanel === COPILOT_PANEL && switchPanel) switchPanel(DEFAULT_PANEL);
+}
+
+function onQuotaUpdated() {
+    syncCopilotTab();
+    if (isModalOpen() && view.activePanel === COPILOT_PANEL) renderActivePanel();
+}
+
 export function wireTokenCounterModal() {
     const openBtn = el('token-counter-btn');
     const closeBtn = el('close-token-counter-btn');
@@ -801,7 +845,8 @@ export function wireTokenCounterModal() {
     const forceBtn = el('force-token-counter-btn');
     const modal = el('token-counter-modal');
 
-    if (openBtn) openBtn.onclick = openTokenCounterModal;
+    // Wrapped, so the click event is never mistaken for a panel id.
+    if (openBtn) openBtn.onclick = () => openTokenCounterModal();
     if (closeBtn) closeBtn.onclick = closeTokenCounterModal;
     if (doneBtn) doneBtn.onclick = closeTokenCounterModal;
     if (refreshBtn) refreshBtn.onclick = () => fetchAndRenderTokenCounter(false);
@@ -867,6 +912,11 @@ export function wireTokenCounterModal() {
 
     const saveBtn = el('tc-price-save');
     if (saveBtn) saveBtn.onclick = savePricing;
+
+    const quotaRefreshBtn = el('tc-copilot-refresh');
+    if (quotaRefreshBtn) quotaRefreshBtn.onclick = () => refreshQuota();
+    window.addEventListener(QUOTA_UPDATED_EVENT, onQuotaUpdated);
+    syncCopilotTab();
 
     // Generated SVG fills and the overview proportion bars are written as
     // literal colours, so a theme switch needs an explicit repaint. Only the

@@ -2003,3 +2003,380 @@ body {
         transition: none !important;
     }
 }
+
+/* Copilot quota: the composer meter and the Token Counter's Copilot tab.
+
+   Shown only when CombineWebUI runs through copilot-api. Each level class
+   sets --quota-color to an accent token, which the rings, cells and bars
+   read, so every theme recolours them without a repaint. */
+.quota-hidden {
+    display: none !important;
+}
+
+.quota-level-ok {
+    --quota-color: var(--gb-aqua-accent);
+}
+
+.quota-level-low {
+    --quota-color: var(--gb-yellow-accent);
+}
+
+.quota-level-critical {
+    --quota-color: var(--gb-red-accent);
+}
+
+.quota-level-none {
+    --quota-color: var(--gb-fg-dark);
+}
+
+/* Composer meter: a flat inline strip, matching the token count beside it. */
+.quota-meter {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 560px;
+    padding: 3px 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: rgb(var(--gb-fg-dark));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, opacity 0.2s ease;
+}
+
+.quota-meter:hover {
+    background: rgb(var(--gb-bg-light-1));
+    color: rgb(var(--gb-fg-light));
+}
+
+.quota-meter:focus-visible {
+    outline: 2px solid rgb(var(--gb-blue-accent));
+    outline-offset: 1px;
+}
+
+.quota-meter svg {
+    flex-shrink: 0;
+}
+
+.quota-meter-strong {
+    font-weight: 700;
+    color: rgb(var(--quota-color));
+}
+
+.quota-meter-muted {
+    color: rgb(var(--gb-bg-light-3));
+}
+
+.quota-meter-stale {
+    opacity: 0.65;
+}
+
+.quota-cells {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.quota-cell {
+    width: 5px;
+    height: 10px;
+    border-radius: 2px;
+    background: rgb(var(--gb-bg-light-2));
+}
+
+.quota-cell-on {
+    background: rgb(var(--quota-color));
+}
+
+.quota-cell-edge {
+    box-shadow: 0 0 6px rgb(var(--quota-color) / 0.7);
+}
+
+.quota-tag {
+    flex-shrink: 0;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px dashed rgb(var(--gb-bg-light-3));
+    color: rgb(var(--gb-fg-dark));
+    font-size: 10px;
+}
+
+.quota-tag-stale {
+    border-style: solid;
+    border-color: rgb(var(--gb-yellow-accent) / 0.4);
+    color: rgb(var(--gb-yellow-accent));
+}
+
+/* Rings */
+.quota-ring-track {
+    fill: none;
+    stroke: rgb(var(--gb-bg-light-2));
+}
+
+.quota-ring-fill {
+    fill: none;
+    stroke: rgb(var(--quota-color));
+    stroke-linecap: round;
+    animation: quota-ring-draw 0.8s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.quota-level-critical .quota-ring-fill {
+    animation: quota-ring-draw 0.8s cubic-bezier(0.16, 1, 0.3, 1), quota-pulse 2s ease-in-out 0.8s infinite;
+}
+
+@keyframes quota-ring-draw {
+    from { stroke-dashoffset: var(--quota-ring-length); }
+}
+
+@keyframes quota-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+}
+
+/* Copilot tab */
+.quota-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.quota-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.quota-section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: rgb(var(--gb-fg-lightest));
+}
+
+.quota-section-title svg {
+    width: 14px;
+    height: 14px;
+    color: rgb(var(--gb-aqua-accent));
+}
+
+.quota-est {
+    padding: 1px 7px;
+    border-radius: 9999px;
+    border: 1px solid rgb(var(--gb-purple-accent) / 0.35);
+    background: rgb(var(--gb-purple-accent) / 0.1);
+    color: rgb(var(--gb-purple-accent));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+.quota-ring-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px;
+}
+
+.quota-ring-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    border-radius: 10px;
+    background: rgb(var(--gb-bg));
+}
+
+.quota-ring-card-off {
+    border-style: dashed;
+    background: transparent;
+    opacity: 0.6;
+}
+
+.quota-ring-wrap {
+    position: relative;
+    display: flex;
+    flex-shrink: 0;
+}
+
+.quota-ring-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 13px;
+    font-weight: 700;
+    color: rgb(var(--gb-fg-lightest));
+}
+
+.quota-ring-text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.quota-ring-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: rgb(var(--quota-color));
+}
+
+.quota-ring-value {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    color: rgb(var(--gb-fg-light));
+}
+
+.quota-spend-total {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    color: rgb(var(--gb-fg-dark));
+}
+
+.quota-spend-total strong {
+    margin-right: 2px;
+    font-size: 22px;
+    color: rgb(var(--gb-fg-lightest));
+}
+
+.quota-spend-bar {
+    display: flex;
+    height: 14px;
+    border-radius: 9999px;
+    overflow: hidden;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+}
+
+.quota-seg {
+    height: 100%;
+    transition: filter 0.15s ease;
+}
+
+.quota-seg:hover {
+    filter: brightness(1.15);
+}
+
+.quota-seg + .quota-seg {
+    box-shadow: inset 1px 0 0 rgb(var(--gb-bg-darkest));
+}
+
+.quota-seg-elsewhere,
+.quota-swatch-elsewhere {
+    background: repeating-linear-gradient(135deg, rgb(var(--gb-fg-dark) / 0.45) 0 4px, transparent 4px 8px);
+}
+
+.quota-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    color: rgb(var(--gb-fg-dark));
+}
+
+.quota-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.quota-legend-item strong {
+    color: rgb(var(--gb-fg-light));
+}
+
+.quota-swatch {
+    width: 10px;
+    height: 10px;
+    flex-shrink: 0;
+    border-radius: 3px;
+}
+
+.quota-swatch-elsewhere {
+    border: 1px solid rgb(var(--gb-fg-dark) / 0.4);
+}
+
+.quota-swatch-empty {
+    border: 1px dashed rgb(var(--gb-bg-light-3));
+}
+
+.quota-note {
+    font-size: 11px;
+    line-height: 1.5;
+    color: rgb(var(--gb-fg-dark));
+}
+
+.quota-link {
+    padding: 0;
+    border: none;
+    background: none;
+    color: rgb(var(--gb-blue-accent));
+    font: inherit;
+    font-weight: 700;
+    text-decoration: underline dotted;
+    cursor: pointer;
+}
+
+.quota-link:hover {
+    color: rgb(var(--gb-fg-lightest));
+}
+
+.quota-runway {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+}
+
+.quota-runway-ok {
+    color: rgb(var(--gb-aqua-accent));
+    border-color: rgb(var(--gb-aqua-accent) / 0.35);
+    background: rgb(var(--gb-aqua-accent) / 0.08);
+}
+
+.quota-runway-warn {
+    color: rgb(var(--gb-red-accent));
+    border-color: rgb(var(--gb-red-accent) / 0.4);
+    background: rgb(var(--gb-red-accent) / 0.08);
+}
+
+.quota-model-cell {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 280px;
+}
+
+.quota-row-unrated {
+    opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .quota-meter,
+    .quota-seg,
+    .quota-ring-fill,
+    .quota-level-critical .quota-ring-fill {
+        animation: none !important;
+        transition: none !important;
+    }
+}

@@ -40,6 +40,9 @@ export function updateHeaderTitle() {
     document.title = `${title} - CombineWebUI`;
 }
 
+// ES imports are hoisted, so this one works here; it can move up with the others.
+import { COMPLETION_FINISHED_EVENT } from './config.js';
+
 export function renderChat(preserveScroll = false) {
     const chatContainer = document.getElementById('chat-container');
     if (!chatContainer) return;
@@ -435,6 +438,10 @@ function finishRun(conv, index, vid) {
     setProcessingUI(false);
     updateTokenCount();
     if (onScreen) scheduleScrollToReplyTop(conv, index);
+    // Lets the Copilot quota refresh after a metered reply.
+    window.dispatchEvent(new CustomEvent(COMPLETION_FINISHED_EVENT, {
+        detail: { model: (target && typeof target.model === 'string') ? target.model : '' }
+    }));
 }
 
 /** One request, written into the variant identified by vid. */

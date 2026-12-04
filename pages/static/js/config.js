@@ -101,3 +101,21 @@ export const MAX_CACHE_SCOPES = 64;
 // Fired when the selected model gains or loses pending prunes, so prune cards
 // can repaint without re-rendering the chat on every countdown tick.
 export const PRUNE_PENDING_EVENT = 'ag:prune-pending-changed';
+
+// Copilot quota, shown only when CombineWebUI runs through copilot-api.
+export const QUOTA_UPDATED_EVENT = 'ag:copilot-quota-updated';
+export const COMPLETION_FINISHED_EVENT = 'ag:completion-finished';
+export const OPEN_CREDIT_SETTINGS_EVENT = 'ag:open-credit-settings';
+export const QUOTA_REFRESH_MS = 5 * 60 * 1000;
+
+// copilot-api caches its usage reading for 60 s, so a refresh right after a
+// reply would only return the old numbers.
+export const QUOTA_AFTER_REPLY_DELAY_MS = 65 * 1000;
+
+// One week of five-minute refreshes; after that the quota refreshes only
+// after Copilot replies.
+export const MAX_QUOTA_REFRESHES = 2016;
+
+// Remaining-share thresholds for the quota colour, in percent.
+export const QUOTA_LOW_PERCENT = 50;
+export const QUOTA_CRITICAL_PERCENT = 20;

@@ -180,7 +180,10 @@
                             <i data-lucide="scissors" class="w-3.5 h-3.5"></i> Manage Files
                         </button>
                     </div>
-                    <span class="text-xs text-gb-bgLight3 font-medium shrink-0">Ctrl + Enter to send</span>
+                    <div class="flex items-center gap-3 shrink-0 min-w-0">
+                        <button id="quota-meter" type="button" class="quota-meter quota-hidden"></button>
+                        <span class="text-xs text-gb-bgLight3 font-medium shrink-0">Ctrl + Enter to send</span>
+                    </div>
                 </div>
                 <div id="composer-bar" class="composer-bar composer-bar-empty" aria-label="Pasted context"></div>
                 <div class="flex gap-4 items-end">
@@ -665,6 +668,9 @@
                     <button type="button" class="modal-tab" data-panel="pricing">
                         <i data-lucide="dollar-sign"></i> Pricing
                     </button>
+                    <button type="button" id="tc-copilot-tab" class="modal-tab quota-hidden" data-panel="copilot">
+                        <i data-lucide="gauge"></i> Copilot
+                    </button>
                 </nav>
 
                 <div id="tc-panels" class="flex-1 min-w-0 min-h-0 flex flex-col bg-gb-bgDarkest">
@@ -819,6 +825,19 @@
                             <span id="tc-price-status" class="text-xs font-mono text-gb-fgDark truncate"></span>
                             <button id="tc-price-save" class="px-4 py-2 rounded bg-gb-blue hover:bg-gb-blueAccent text-gb-bgDarkest text-sm font-bold transition-all transform hover:scale-105 active:scale-95 shrink-0">Save Prices</button>
                         </div>
+                    </section>
+
+                    <section class="modal-panel" data-panel="copilot">
+                        <div class="px-6 pt-5 pb-3 shrink-0 border-b border-gb-bgLight2 flex items-center justify-between gap-3">
+                            <div class="min-w-0">
+                                <h3 class="text-md font-bold text-gb-fgLightest">Copilot Quota</h3>
+                                <p id="tc-copilot-sub" class="text-xs text-gb-fgDark mt-1.5 leading-relaxed truncate">Live from your GitHub account through copilot-api.</p>
+                            </div>
+                            <button id="tc-copilot-refresh" type="button" class="px-3 py-1.5 rounded bg-gb-bgLight1 hover:bg-gb-bgLight2 text-gb-blueAccent border border-gb-bgLight3 text-xs font-bold transition-all flex items-center gap-1.5 active:scale-95 shrink-0" title="Read the quota from GitHub again">
+                                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> Refresh
+                            </button>
+                        </div>
+                        <div id="tc-copilot-body" class="px-6 py-5 overflow-y-auto scrollbar-hide flex-1 flex flex-col gap-6"></div>
                     </section>
 
                 </div>
