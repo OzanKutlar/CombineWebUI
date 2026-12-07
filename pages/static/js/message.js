@@ -20,6 +20,8 @@ import {
 import { switchBranch } from './branchOps.js';
 import { createActionBar, copyTextToClipboard } from './messageActions.js';
 import { extractAllExecutionPayloads, stripExecutionBlocks } from './execution.js';
+import { OPEN_REHAB_EXECUTION_EVENT } from './config.js';
+import { findSessionForExecution } from './rehabStore.js';
 import { extractAllPrunePayloads, handlePrunePayload, getPruneTargets } from './prune.js';
 import { getSelectItems } from './selectPayload.js';
 import { enhanceCodeBlocks } from './codeblock.js';
@@ -457,7 +459,7 @@ function togglePrunedMessages(msg) {
     if (touched) invalidateFileIndex();
 }
 
-function renderAssistantMessage(content, msg) {
+function renderAssistantMessage(content, msg, msgIndex) {
     if (!msg.content) {
         content.className = 'flex items-center gap-2 text-gb-aquaAccent font-semibold animate-pulse py-2';
         content.innerHTML = '<i data-lucide="loader-2" class="w-5 h-5 animate-spin"></i><span>Thinking...</span>';
@@ -482,6 +484,7 @@ function renderAssistantMessage(content, msg) {
             type: 'exec',
             start: p.start,
             end: p.end,
+            payloadIndex: idx,
             payload: p,
             item: execItems[idx] || p
         });
@@ -547,7 +550,12 @@ function renderAssistantMessage(content, msg) {
                 mdDiv.innerHTML = formatMarkdown(payloadMd);
                 content.appendChild(mdDiv);
             }
-            content.appendChild(createExecutionCard(item, p.fullBlock || p.raw));
+            const activeConv = getActiveConversation();
+            content.appendChild(createExecutionCard(item, p.fullBlock || p.raw, {
+                convId: activeConv ? activeConv.id : '',
+                msgIndex,
+                payloadIndex: region.payloadIndex
+            }));
         } else if (region.type === 'prune') {
             content.appendChild(createPruneCard(region.item, msg, region.payload.fullBlock || region.payload.raw));
         } else if (region.type === 'select') {
@@ -931,7 +939,40 @@ function createSelectCard(item, rawBlock) {
     return card;
 }
 
-function createExecutionCard(itemOrMsg, fallbackRaw) {
+function buildRehabCardButton(rawToCopy, execCtx) {
+    const existing = findSessionForExecution(execCtx.convId, rawToCopy);
+    const latest = existing && existing.latestExam;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+
+    let cls = 'rehab-card-btn';
+    let label = 'Rehab Exam';
+    if (latest && latest.status === 'completed' && typeof latest.scorePercent === 'number') {
+        label = `Rehab · ${latest.scorePercent}%`;
+        cls += existing.status === 'mastered'
+            ? ' rehab-card-btn-strong'
+            : (latest.scorePercent >= 50 ? ' rehab-card-btn-partial' : ' rehab-card-btn-missed');
+    } else if (latest) {
+        label = 'Rehab · Continue';
+        cls += ' rehab-card-btn-partial';
+    }
+    btn.className = cls;
+    btn.title = 'Open this diff in the Rehab Exam Studio with your chosen Examiner LLM';
+    btn.innerHTML = '<i data-lucide="graduation-cap" class="w-3.5 h-3.5"></i><span></span>';
+    btn.querySelector('span').textContent = label;
+    btn.onclick = () => {
+        window.dispatchEvent(new CustomEvent(OPEN_REHAB_EXECUTION_EVENT, {
+            detail: {
+                convId: execCtx.convId,
+                msgIndex: execCtx.msgIndex,
+                payloadIndex: execCtx.payloadIndex || 0
+            }
+        }));
+    };
+    return btn;
+}
+
+function createExecutionCard(itemOrMsg, fallbackRaw, execCtx) {
     const info = (itemOrMsg && itemOrMsg.executionInfo) ? itemOrMsg.executionInfo : itemOrMsg;
     const card = document.createElement('div');
     card.className = 'mt-2 mb-2 bg-gb-bgDarkest border border-gb-bgLight2 rounded-lg overflow-hidden shadow-sm not-prose';
@@ -966,10 +1007,16 @@ function createExecutionCard(itemOrMsg, fallbackRaw) {
     }
 
     const rawToCopy = info.fullBlock || info.raw || fallbackRaw || (itemOrMsg && itemOrMsg.content) || '';
-    const copyBtn = buildCopyPayloadButton(rawToCopy);
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'flex items-center gap-2 shrink-0';
+    const hasExamFiles = files.some(f => f && f.action !== 'command');
+    if (execCtx && Number.isInteger(execCtx.msgIndex) && hasExamFiles) {
+        actionsRow.appendChild(buildRehabCardButton(rawToCopy, execCtx));
+    }
+    actionsRow.appendChild(buildCopyPayloadButton(rawToCopy));
 
     header.appendChild(infoDiv);
-    header.appendChild(copyBtn);
+    header.appendChild(actionsRow);
     card.appendChild(header);
 
     if (info.commitMessage) {
@@ -1282,7 +1329,7 @@ export function createMessageElement(msg, index) {
             renderPlainUserMessage(content, msg);
         }
     } else {
-        renderAssistantMessage(content, msg);
+        renderAssistantMessage(content, msg, index);
     }
 
     inner.appendChild(createActionBar(msg, index, isUser, isError, content));

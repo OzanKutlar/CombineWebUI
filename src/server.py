@@ -33,6 +33,13 @@ from src.history import (
 )
 from src.copilot_quota import fetch_usage, normalize_quota, paired_url
 from src.model_credits import CREDIT_UNIT, clean_credit_map, credit_config
+from src.rehab import (
+    delete_session as delete_rehab_session,
+    get_session as get_rehab_session,
+    intake_session as intake_rehab_session,
+    list_sessions as list_rehab_sessions,
+    save_session as save_rehab_session,
+)
 from src.token_counter import calculate_all_chat_tokens
 from src.utils import HTTPError, count_messages_tokens
 
@@ -507,3 +514,50 @@ async def check_endpoint(request: Request):
         "status_code": resp.status_code,
         "error": None if ok else f"HTTP {resp.status_code}"
     })
+
+
+# ---------------------------------------------------------------------------
+# Rehab Exam Studio
+# ---------------------------------------------------------------------------
+
+@app.get("/v1/rehab/sessions")
+async def rehab_list_sessions():
+    return JSONResponse(list_rehab_sessions())
+
+
+@app.get("/v1/rehab/sessions/{session_id}")
+async def rehab_get_session(session_id: str):
+    session = get_rehab_session(session_id)
+    if session is None:
+        return _error("Rehab session not found", 404)
+    return JSONResponse(session)
+
+
+@app.put("/v1/rehab/sessions/{session_id}")
+async def rehab_put_session(session_id: str, request: Request):
+    data = await _json_body(request)
+    if not isinstance(data, dict):
+        return _error("Rehab session payload must be an object", 400)
+    data["id"] = session_id
+    saved = save_rehab_session(data)
+    if saved is None:
+        return _error("Invalid or unwritable rehab session", 400)
+    return _ok(session=saved)
+
+
+@app.delete("/v1/rehab/sessions/{session_id}")
+async def rehab_delete_session(session_id: str):
+    if not delete_rehab_session(session_id):
+        return _error("Rehab session not found", 404)
+    return _ok()
+
+
+@app.post("/v1/rehab/intake")
+async def rehab_intake(request: Request):
+    data = await _json_body(request)
+    if not isinstance(data, dict):
+        return _error("Rehab intake payload must be an object", 400)
+    saved = intake_rehab_session(data)
+    if saved is None:
+        return _error("Rehab intake requires at least one valid file entry", 400)
+    return _ok(session=saved)

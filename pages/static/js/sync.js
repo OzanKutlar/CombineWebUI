@@ -5,7 +5,7 @@ import { updateTokenCount } from './tokens.js';
 import { renderModelMatrix, updateSelectedModelUI } from './models.js';
 import { applyActiveTokenLimit } from './tokens.js';
 import { applyTheme, normalizeTheme } from './theme.js';
-import { STORAGE_KEY_THEME, STORAGE_KEY_FAVORITE_MODELS, STORAGE_KEY_IDENTITY_PREFS } from './config.js';
+import { STORAGE_KEY_THEME, STORAGE_KEY_FAVORITE_MODELS, STORAGE_KEY_IDENTITY_PREFS, STORAGE_KEY_REHAB_MODEL, REHAB_UPDATED_EVENT } from './config.js';
 
 let eventSource = null;
 let reconnectTimer = null;
@@ -117,6 +117,14 @@ function handleUIPreferencesUpdated(prefs) {
     if (typeof prefs.auto_name_model === 'string') {
         store.autoNameModel = prefs.auto_name_model;
     }
+    if (typeof prefs.rehab_model === 'string') {
+        store.rehabModel = prefs.rehab_model;
+        try {
+            localStorage.setItem(STORAGE_KEY_REHAB_MODEL, store.rehabModel);
+        } catch (e) {
+            console.warn('Could not cache synced rehab model locally', e);
+        }
+    }
     if (prefs.preserve_thinking_models && typeof prefs.preserve_thinking_models === 'object') {
         store.preserveModels = prefs.preserve_thinking_models;
     }
@@ -198,6 +206,10 @@ export function initRealtimeSync() {
                         break;
                     case 'history_reloaded':
                         handleIndexUpdated(data);
+                        break;
+                    case 'rehab_updated':
+                    case 'rehab_deleted':
+                        window.dispatchEvent(new CustomEvent(REHAB_UPDATED_EVENT, { detail: { type: eventType, data } }));
                         break;
                     default:
                         break;

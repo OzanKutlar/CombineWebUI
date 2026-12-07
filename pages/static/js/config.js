@@ -2,6 +2,7 @@ export const STORAGE_KEY_CONVS = 'copilot_conversations_v3';
 export const STORAGE_KEY_ACTIVE = 'copilot_active_conv_v3';
 export const STORAGE_KEY_MODEL = 'copilot_chat_model_v1';
 export const STORAGE_KEY_AUTONAME_MODEL = 'copilot_autoname_model_v1';
+export const STORAGE_KEY_REHAB_MODEL = 'copilot_rehab_model_v1';
 export const STORAGE_KEY_HIDDEN = 'copilot_hidden_models_v1';
 export const STORAGE_KEY_SIDEBAR_VIEW_MODE = 'copilot_sidebar_view_mode_v1';
 export const STORAGE_KEY_THINKING_PREFS = 'copilot_thinking_prefs_v1';
@@ -119,3 +120,10 @@ export const MAX_QUOTA_REFRESHES = 2016;
 // Remaining-share thresholds for the quota colour, in percent.
 export const QUOTA_LOW_PERCENT = 50;
 export const QUOTA_CRITICAL_PERCENT = 20;
+
+// Rehab Exam Studio events and bounded LLM budgets.
+export const REHAB_UPDATED_EVENT = 'ag:rehab-updated';
+export const OPEN_REHAB_EXECUTION_EVENT = 'ag:open-rehab-execution';
+export const REHAB_MAX_DIGEST_CHARS = 24000;
+export const REHAB_MAX_TOKENS_GENERATE = 4096;
+export const REHAB_MAX_TOKENS_GRADE = 2048;

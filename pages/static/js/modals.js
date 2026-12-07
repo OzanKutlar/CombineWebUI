@@ -30,6 +30,11 @@ export function closeConfirmModal() {
     activeConfirmCallback = null;
 }
 
+export function isConfirmModalOpen() {
+    const modal = document.getElementById('confirm-modal');
+    return Boolean(modal && !modal.classList.contains('pointer-events-none'));
+}
+
 export function wireConfirmModal() {
     const cancelBtn = document.getElementById('modal-cancel-btn');
     const confirmBtn = document.getElementById('modal-confirm-btn');

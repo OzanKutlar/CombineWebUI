@@ -3,6 +3,7 @@ import {
     STORAGE_KEY_ACTIVE,
     STORAGE_KEY_MODEL,
     STORAGE_KEY_AUTONAME_MODEL,
+    STORAGE_KEY_REHAB_MODEL,
     STORAGE_KEY_HIDDEN,
     STORAGE_KEY_SIDEBAR_VIEW_MODE,
     DEFAULT_TOKEN_LIMIT,
@@ -101,6 +102,7 @@ export const store = {
     theme: localStorage.getItem(STORAGE_KEY_THEME) || DEFAULT_THEME,
     selectedModel: localStorage.getItem(STORAGE_KEY_MODEL) || '',
     autoNameModel: localStorage.getItem(STORAGE_KEY_AUTONAME_MODEL) || '',
+    rehabModel: localStorage.getItem(STORAGE_KEY_REHAB_MODEL) || '',
     hiddenModels: safeParse(localStorage.getItem(STORAGE_KEY_HIDDEN), []),
     thinkingPrefs: loadThinkingPrefs(),
     preserveModels: loadPreserveModels(),
@@ -131,6 +133,7 @@ export function saveUIPreferencesToBackend() {
             hidden_models: store.hiddenModels,
             selected_model: store.selectedModel,
             auto_name_model: store.autoNameModel,
+            rehab_model: store.rehabModel,
             preserve_thinking_models: store.preserveModels,
             favorite_models: store.favoriteModels,
             thinking_prefs: store.thinkingPrefs,
@@ -163,6 +166,10 @@ export async function syncUIPreferencesFromBackend() {
         if (typeof prefs.auto_name_model === 'string') {
             store.autoNameModel = prefs.auto_name_model;
             localStorage.setItem(STORAGE_KEY_AUTONAME_MODEL, store.autoNameModel);
+        }
+        if (typeof prefs.rehab_model === 'string') {
+            store.rehabModel = prefs.rehab_model;
+            localStorage.setItem(STORAGE_KEY_REHAB_MODEL, store.rehabModel);
         }
         if (prefs.preserve_thinking_models && typeof prefs.preserve_thinking_models === 'object') {
             store.preserveModels = prefs.preserve_thinking_models;
@@ -240,6 +247,11 @@ export function persistHiddenModels() {
 
 export function persistAutoNameModel() {
     localStorage.setItem(STORAGE_KEY_AUTONAME_MODEL, store.autoNameModel || '');
+    saveUIPreferencesToBackend();
+}
+
+export function persistRehabModel() {
+    localStorage.setItem(STORAGE_KEY_REHAB_MODEL, store.rehabModel || '');
     saveUIPreferencesToBackend();
 }
 

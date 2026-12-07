@@ -2407,3 +2407,402 @@ body {
         transition: none !important;
     }
 }
+
+/* Rehab Exam Studio. All colours resolve through Gruvbox theme tokens. */
+.rehab-workbench {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.rehab-diff-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border-right: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-code-bg));
+}
+
+.rehab-work-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: rgb(var(--gb-bg));
+}
+
+@media (max-width: 1023px) {
+    .rehab-workbench {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(220px, 42%) minmax(0, 1fr);
+    }
+    .rehab-diff-pane {
+        border-right: none;
+        border-bottom: 1px solid rgb(var(--gb-bg-light-2));
+    }
+}
+
+.rehab-file-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 220px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    color: rgb(var(--gb-fg-dark));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.rehab-file-tab:hover {
+    color: rgb(var(--gb-fg-light));
+    border-color: rgb(var(--gb-bg-light-3));
+}
+
+.rehab-file-tab-active {
+    color: rgb(var(--gb-fg-lightest));
+    background: rgb(var(--gb-blue-accent) / 0.15);
+    border-color: rgb(var(--gb-blue-accent));
+}
+
+.rehab-tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    color: rgb(var(--gb-fg-medium));
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.rehab-tool-btn:hover:not(:disabled) {
+    background: rgb(var(--gb-bg-light-1));
+    border-color: rgb(var(--gb-bg-light-3));
+    color: rgb(var(--gb-fg-lightest));
+}
+
+.rehab-tool-btn-active {
+    color: rgb(var(--gb-purple-accent));
+    border-color: rgb(var(--gb-purple-accent) / 0.6);
+    background: rgb(var(--gb-purple-accent) / 0.12);
+}
+
+.rehab-diff-table {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.55;
+    min-width: max-content;
+}
+
+.rehab-diff-hunk {
+    padding: 4px 12px;
+    background: rgb(var(--gb-bg));
+    color: rgb(var(--gb-aqua-accent));
+    border-top: 1px solid rgb(var(--gb-bg-light-1));
+    border-bottom: 1px solid rgb(var(--gb-bg-light-1));
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.rehab-diff-row {
+    display: flex;
+    align-items: stretch;
+    padding: 0 12px 0 0;
+    white-space: pre;
+}
+
+.rehab-diff-clickable {
+    cursor: pointer;
+}
+
+.rehab-diff-clickable:hover {
+    filter: brightness(1.12);
+}
+
+.rehab-diff-add {
+    background: rgb(var(--gb-green-accent) / 0.13);
+    color: rgb(var(--gb-fg-lightest));
+}
+
+.rehab-diff-del {
+    background: rgb(var(--gb-red-accent) / 0.13);
+    color: rgb(var(--gb-fg-medium));
+}
+
+.rehab-diff-ctx {
+    color: rgb(var(--gb-fg-light));
+}
+
+.rehab-diff-num {
+    width: 40px;
+    flex-shrink: 0;
+    text-align: right;
+    padding: 0 6px;
+    color: rgb(var(--gb-fg-dark));
+    user-select: none;
+    opacity: 0.7;
+}
+
+.rehab-diff-sign {
+    width: 18px;
+    flex-shrink: 0;
+    text-align: center;
+    user-select: none;
+    font-weight: 700;
+}
+
+.rehab-diff-add .rehab-diff-sign {
+    color: rgb(var(--gb-green-accent));
+}
+
+.rehab-diff-del .rehab-diff-sign {
+    color: rgb(var(--gb-red-accent));
+}
+
+.rehab-diff-code {
+    flex: 1;
+    padding-right: 12px;
+}
+
+.rehab-diff-blurred {
+    filter: blur(7px);
+    user-select: none;
+    pointer-events: none;
+}
+
+.rehab-recall-veil {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgb(var(--gb-bg-darkest) / 0.65);
+    cursor: pointer;
+}
+
+.rehab-mode-card {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.rehab-mode-card:hover:not(:disabled) {
+    border-color: rgb(var(--gb-blue-accent));
+    background: rgb(var(--gb-bg-light-1));
+}
+
+.rehab-mode-card-active {
+    border-color: rgb(var(--gb-purple-accent));
+    background: rgb(var(--gb-purple-accent) / 0.10);
+}
+
+.rehab-mode-card-soon {
+    opacity: 0.55;
+    cursor: not-allowed;
+    border-style: dashed;
+}
+
+.rehab-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 9999px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.rehab-pill-strong {
+    color: rgb(var(--gb-green-accent));
+    background: rgb(var(--gb-green-accent) / 0.14);
+    border-color: rgb(var(--gb-green-accent) / 0.35);
+}
+
+.rehab-pill-partial {
+    color: rgb(var(--gb-yellow-accent));
+    background: rgb(var(--gb-yellow-accent) / 0.14);
+    border-color: rgb(var(--gb-yellow-accent) / 0.35);
+}
+
+.rehab-pill-missed {
+    color: rgb(var(--gb-red-accent));
+    background: rgb(var(--gb-red-accent) / 0.14);
+    border-color: rgb(var(--gb-red-accent) / 0.35);
+}
+
+.rehab-pill-neutral {
+    color: rgb(var(--gb-fg-dark));
+    background: rgb(var(--gb-bg-light-1));
+    border-color: rgb(var(--gb-bg-light-2));
+}
+
+.rehab-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: rgb(var(--gb-purple-accent));
+    background: rgb(var(--gb-purple-accent) / 0.12);
+    border: 1px solid rgb(var(--gb-purple-accent) / 0.35);
+}
+
+.rehab-step {
+    padding: 4px 10px;
+    border-radius: 9999px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg));
+    color: rgb(var(--gb-fg-medium));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.rehab-step-active {
+    box-shadow: 0 0 0 2px rgb(var(--gb-blue-accent) / 0.65);
+    border-color: rgb(var(--gb-blue-accent));
+    color: rgb(var(--gb-fg-lightest));
+}
+
+.rehab-step-strong {
+    border-color: rgb(var(--gb-green-accent) / 0.6);
+    background: rgb(var(--gb-green-accent) / 0.15);
+    color: rgb(var(--gb-green-accent));
+}
+
+.rehab-step-partial {
+    border-color: rgb(var(--gb-yellow-accent) / 0.6);
+    background: rgb(var(--gb-yellow-accent) / 0.15);
+    color: rgb(var(--gb-yellow-accent));
+}
+
+.rehab-step-missed {
+    border-color: rgb(var(--gb-red-accent) / 0.6);
+    background: rgb(var(--gb-red-accent) / 0.15);
+    color: rgb(var(--gb-red-accent));
+}
+
+.rehab-verdict {
+    border-radius: 10px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    padding: 12px 14px;
+}
+
+.rehab-verdict-strong {
+    border-color: rgb(var(--gb-green-accent) / 0.45);
+    background: rgb(var(--gb-green-accent) / 0.10);
+}
+
+.rehab-verdict-strong > div:first-child {
+    color: rgb(var(--gb-green-accent));
+}
+
+.rehab-verdict-partial {
+    border-color: rgb(var(--gb-yellow-accent) / 0.45);
+    background: rgb(var(--gb-yellow-accent) / 0.10);
+}
+
+.rehab-verdict-partial > div:first-child {
+    color: rgb(var(--gb-yellow-accent));
+}
+
+.rehab-verdict-missed {
+    border-color: rgb(var(--gb-red-accent) / 0.45);
+    background: rgb(var(--gb-red-accent) / 0.10);
+}
+
+.rehab-verdict-missed > div:first-child {
+    color: rgb(var(--gb-red-accent));
+}
+
+.rehab-followup-user {
+    align-self: flex-end;
+    max-width: 88%;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: rgb(var(--gb-blue-accent) / 0.16);
+    border: 1px solid rgb(var(--gb-blue-accent) / 0.35);
+    color: rgb(var(--gb-fg-lightest));
+    font-size: 12px;
+    white-space: pre-wrap;
+}
+
+.rehab-followup-ai {
+    align-self: flex-start;
+    max-width: 95%;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: rgb(var(--gb-bg));
+    border: 1px solid rgb(var(--gb-bg-light-2));
+}
+
+.rehab-card-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 12px;
+    border: 1px solid rgb(var(--gb-purple-accent) / 0.45);
+    background: rgb(var(--gb-purple-accent) / 0.14);
+    color: rgb(var(--gb-purple-accent));
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.rehab-card-btn:hover {
+    background: rgb(var(--gb-purple-accent) / 0.24);
+    border-color: rgb(var(--gb-purple-accent));
+}
+
+.rehab-card-btn:active {
+    transform: scale(0.95);
+}
+
+.rehab-card-btn-strong {
+    border-color: rgb(var(--gb-green-accent) / 0.45);
+    background: rgb(var(--gb-green-accent) / 0.14);
+    color: rgb(var(--gb-green-accent));
+}
+
+.rehab-card-btn-partial {
+    border-color: rgb(var(--gb-yellow-accent) / 0.45);
+    background: rgb(var(--gb-yellow-accent) / 0.14);
+    color: rgb(var(--gb-yellow-accent));
+}
+
+.rehab-card-btn-missed {
+    border-color: rgb(var(--gb-red-accent) / 0.45);
+    background: rgb(var(--gb-red-accent) / 0.14);
+    color: rgb(var(--gb-red-accent));
+}

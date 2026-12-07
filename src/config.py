@@ -48,6 +48,9 @@ CHATS_PATH = APP_DIR / "chats.json"
 CHATS_DIR = APP_DIR / "chats"
 CHATS_INDEX_PATH = CHATS_DIR / "index.json"
 CHATS_CONV_DIR = CHATS_DIR / "conversations"
+REHAB_DIR = APP_DIR / "rehab"
+REHAB_SESSIONS_DIR = REHAB_DIR / "sessions"
+REHAB_INBOX_DIR = REHAB_DIR / "inbox"
 
 # Data written by copilot-api-py before the web UI was split out. Copied once,
 # never moved, so the proxy's own directory is left exactly as it was.
@@ -115,6 +118,7 @@ def _default_ui_preferences():
         "hidden_models": [],
         "selected_model": "",
         "auto_name_model": "",
+        "rehab_model": "",
         "preserve_thinking_models": {},
         # One of "dark", "hard" or "light"; validated client-side.
         "theme": "dark",

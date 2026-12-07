@@ -2,8 +2,8 @@ import { store, initModelLimitStorage, loadHistoryFromBackend, importHistoryToBa
 import { initRealtimeSync } from './sync.js';
 import { initTheme, applyTheme } from './theme.js';
 import { applyActiveTokenLimit, updateTokenCount } from './tokens.js';
-import { wireConfirmModal, showConfirmModal } from './modals.js';
-import { fetchModels, openModelModal, closeModelModal, toggleShowHiddenModels } from './models.js';
+import { wireConfirmModal, showConfirmModal, closeConfirmModal, isConfirmModalOpen } from './modals.js';
+import { fetchModels, openModelModal, closeModelModal, isModelModalOpen, toggleShowHiddenModels } from './models.js';
 import { openSettingsModal, closeSettingsModal, addEndpoint, addProviderGroup, saveSettings, switchSettingsPanel } from './settings.js';
 import { renderSidebar, initConversations, createNewChat, createNewFolder, saveConversations, startAutoNaming, startAutoFolder, setSidebarViewMode, wireChatsModal, closeChatsModal } from './sidebar.js';
 import { wireAutoFolderModal, closeAutoFolderModal } from './autoFolderModal.js';
@@ -13,7 +13,7 @@ import { wireChatNav } from './chatNav.js';
 import { closeActiveDropdown } from './messageActions.js';
 import { closePopupMenu } from './popupMenu.js';
 import { wirePruneDrawer, closePruneDrawer, isPruneDrawerOpen, renderPruneDrawer } from './pruneDrawer.js';
-import { PRUNE_PENDING_EVENT, OPEN_CREDIT_SETTINGS_EVENT } from './config.js';
+import { PRUNE_PENDING_EVENT, OPEN_CREDIT_SETTINGS_EVENT, REHAB_UPDATED_EVENT } from './config.js';
 import { wireCodeBlocks } from './codeblock.js';
 import { wireSearchModal, closeSearchModal, isSearchModalOpen } from './search.js';
 import { wireTokenCounterModal, closeTokenCounterModal } from './tokenCounterModal.js';
@@ -22,6 +22,8 @@ import { hasStaged } from './composer.js';
 import { wireImportChat, isImportChatOpen, requestCloseImportChat } from './importChatView.js';
 import { wireCopilotQuota } from './copilotQuota.js';
 import { wireQuotaMeter } from './quotaMeter.js';
+import { wireRehabModal, openRehabDeck, closeRehabModal, isRehabModalOpen } from './rehabModal.js';
+import { refreshRehabSessions } from './rehabStore.js';
 
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -38,6 +40,7 @@ function wireEvents() {
     wireComposer();
     wireImportChat();
     wireQuotaMeter();
+    wireRehabModal();
 
     // The Copilot tab's Set credit rates links land on Settings > Credits.
     // openSettingsModal picks its default tab before its first await, so the
@@ -57,10 +60,28 @@ function wireEvents() {
         if (isPruneDrawerOpen()) renderPruneDrawer();
     });
 
+    // Keep Execution Card score pills in sync when exams are saved or updated.
+    window.addEventListener(REHAB_UPDATED_EVENT, () => {
+        if (store.isProcessing) return;
+        const active = getActiveConversation();
+        if (active && Array.isArray(active.messages) && active.messages.some(m => m && m.executionInfo)) {
+            renderChat(true);
+        }
+    });
+
     // Any outside click or Escape dismisses an open message dropdown.
     document.addEventListener('click', closeActiveDropdown);
     document.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape') return;
+        // Topmost overlays back out one layer at a time.
+        if (isConfirmModalOpen()) {
+            closeConfirmModal();
+            return;
+        }
+        if (isModelModalOpen()) {
+            closeModelModal();
+            return;
+        }
         // Search can open on top of the Chats modal; Escape backs out of it alone.
         if (isSearchModalOpen()) {
             closeSearchModal();
@@ -69,6 +90,10 @@ function wireEvents() {
         // Asks before discarding pasted messages, so it is handled on its own.
         if (isImportChatOpen()) {
             requestCloseImportChat();
+            return;
+        }
+        if (isRehabModalOpen()) {
+            closeRehabModal();
             return;
         }
         closeActiveDropdown();
@@ -183,6 +208,8 @@ function wireEvents() {
         if (e.target === modelModal) closeModelModal();
     });
 
+    const rehabBtn = document.getElementById('rehab-btn');
+    if (rehabBtn) rehabBtn.addEventListener('click', openRehabDeck);
     document.getElementById('settings-btn').addEventListener('click', openSettingsModal);
     document.getElementById('close-settings-btn').addEventListener('click', closeSettingsModal);
     document.getElementById('cancel-settings-btn').addEventListener('click', closeSettingsModal);
@@ -268,6 +295,12 @@ async function initializeApp() {
     // After fetchModels, so replies can be told apart as Copilot or not. Not
     // awaited: the quota must never hold up the page, and it never rejects.
     wireCopilotQuota();
+    refreshRehabSessions().then(() => {
+        const active = getActiveConversation();
+        if (!store.isProcessing && active && Array.isArray(active.messages) && active.messages.some(m => m && m.executionInfo)) {
+            renderChat(true);
+        }
+    }).catch(e => console.warn('Could not load rehab sessions on startup', e));
 }
 
 initializeApp().catch(e => {

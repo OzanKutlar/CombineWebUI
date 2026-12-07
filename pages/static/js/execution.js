@@ -530,3 +530,132 @@ export function handleExecutionPayload(assistantMsg, messages) {
         items
     };
 }
+
+/** Stable lightweight fingerprint identifying one execution payload in a chat. */
+export function executionPayloadFingerprint(convId, rawPayload) {
+    const key = (typeof convId === 'string' ? convId : '') + '::' + (typeof rawPayload === 'string' ? rawPayload : '');
+    let hash = 5381;
+    for (let i = 0; i < key.length; i++) {
+        hash = ((hash << 5) + hash + key.charCodeAt(i)) | 0;
+    }
+    return 'exec_' + key.length + '_' + (hash >>> 0).toString(36);
+}
+
+/** Applies search/replace blocks sequentially onto originalText when all searches match. */
+export function applySearchReplacePreview(originalText, blocks) {
+    if (typeof originalText !== 'string' || !Array.isArray(blocks) || blocks.length === 0) return null;
+    let current = originalText;
+    let matchedAny = false;
+    const limit = Math.min(blocks.length, 200);
+    for (let i = 0; i < limit; i++) {
+        const block = blocks[i];
+        if (!block || typeof block.search !== 'string' || !block.search) continue;
+        const idx = current.indexOf(block.search);
+        if (idx === -1) return null;
+        current = current.slice(0, idx) + (typeof block.replace === 'string' ? block.replace : '') + current.slice(idx + block.search.length);
+        matchedAny = true;
+    }
+    return matchedAny ? current : null;
+}
+
+function nearestUserRequest(messages, beforeIndex) {
+    if (!Array.isArray(messages)) return '';
+    const start = Math.min(Number.isInteger(beforeIndex) ? beforeIndex - 1 : messages.length - 1, messages.length - 1);
+    for (let i = start; i >= 0; i--) {
+        const m = messages[i];
+        if (!m || m.role !== 'user' || typeof m.content !== 'string') continue;
+        const parsed = parseCombineCopyPrompt(m.content);
+        const text = parsed.isStructured ? (parsed.userRequest || '') : m.content;
+        if (text && text.trim()) return text.trim().slice(0, 4000);
+    }
+    return '';
+}
+
+/**
+ * Builds a complete diff snapshot for the payloadIndex-th EXECUTION payload
+ * on messages[msgIndex], combining exact original files from earlier context
+ * messages with search_replace hunks.
+ */
+export function buildExecutionDiffSnapshot(convId, messages, msgIndex, payloadIndex = 0) {
+    if (!Array.isArray(messages) || !Number.isInteger(msgIndex) || msgIndex < 0 || msgIndex >= messages.length) {
+        return null;
+    }
+    const msg = messages[msgIndex];
+    if (!msg || typeof msg.content !== 'string') return null;
+    const payloads = extractAllExecutionPayloads(msg.content);
+    const extracted = payloads[payloadIndex] || payloads[0];
+    if (!extracted || !extracted.data) return null;
+
+    const data = extracted.data;
+    const repository = (typeof data.repository === 'string') ? data.repository.trim() : '';
+    const commitMessage = (typeof data.commit_message === 'string') ? data.commit_message.trim() : '';
+    const contextIndex = buildContextFileIndex(messages, msgIndex);
+    const rawFiles = Array.isArray(data.files) ? data.files : [];
+
+    const files = [];
+    rawFiles.forEach(f => {
+        if (!f || typeof f !== 'object') return;
+        const action = (f.action || 'modify').toLowerCase();
+        if (action === 'command') return;
+        const path = (typeof f.path === 'string') ? f.path.trim() : '';
+        if (!path) return;
+
+        const original = resolveContextFile(path, contextIndex, repository);
+        const stats = computeFileStats(f, original);
+        const hunks = Array.isArray(f.search_replace)
+            ? f.search_replace
+                .filter(b => b && (typeof b.search === 'string' || typeof b.replace === 'string'))
+                .map(b => ({ search: b.search || '', replace: b.replace || '' }))
+            : [];
+
+        let oldText = null;
+        let newText = null;
+        if (action === 'create') {
+            oldText = '';
+            newText = typeof f.content === 'string' ? f.content : '';
+        } else if (action === 'delete') {
+            oldText = typeof original === 'string' ? original : '';
+            newText = '';
+        } else if (typeof f.content === 'string') {
+            oldText = typeof original === 'string' ? original : null;
+            newText = f.content;
+        } else if (typeof original === 'string' && hunks.length > 0) {
+            const applied = applySearchReplacePreview(original, hunks);
+            if (applied !== null) {
+                oldText = original;
+                newText = applied;
+            }
+        }
+
+        files.push({
+            path,
+            action,
+            hunks,
+            oldText,
+            newText,
+            added: stats.unknown ? null : stats.added,
+            removed: stats.unknown ? null : stats.removed
+        });
+    });
+
+    if (files.length === 0) return null;
+
+    const rawForFp = extracted.fullBlock || extracted.raw || '';
+    const firstCommitLine = commitMessage ? commitMessage.split(/\r?\n/)[0].trim() : '';
+    const title = firstCommitLine || (files.length > 1 ? `${files[0].path} (+${files.length - 1} more)` : files[0].path);
+
+    return {
+        title,
+        repository,
+        commitMessage,
+        userRequest: nearestUserRequest(messages, msgIndex),
+        source: {
+            kind: 'chat_execution',
+            convId: convId || '',
+            msgIndex,
+            payloadIndex,
+            fingerprint: executionPayloadFingerprint(convId, rawForFp)
+        },
+        files
+    };
+}

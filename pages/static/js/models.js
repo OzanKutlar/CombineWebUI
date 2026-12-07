@@ -1,11 +1,13 @@
-import { store, persistSelectedModel, persistHiddenModels, persistAutoNameModel, isPreserveEnabled, setPreserveEnabled, isFavoriteModel, toggleFavoriteModel } from './storage.js';
+import { store, persistSelectedModel, persistHiddenModels, persistAutoNameModel, persistRehabModel, isPreserveEnabled, setPreserveEnabled, isFavoriteModel, toggleFavoriteModel } from './storage.js';
 import { getModelLogo, createProviderLogoImg } from './avatar.js';
 import { MAX_FAVORITE_MODELS } from './config.js';
 import { applyActiveTokenLimit, updateTokenCount } from './tokens.js';
 import { getAutoNameCandidates, resolveAutoNameModel, isCopilotNamingModel } from './autoName.js';
+import { isMeteredRehabModel } from './rehabModel.js';
 
 const PICKER_MODE_CHAT = 'chat';
 const PICKER_MODE_AUTONAME = 'autoName';
+const PICKER_MODE_REHAB = 'rehab';
 const PICKER_MODE_ADD_VARIANT = 'addVariant';
 
 // Only set in addVariant mode: { selectedId, onSelect }. Cleared on close.
@@ -19,10 +21,15 @@ let showHiddenModels = false;
 
 function currentPickerSelection() {
     if (activePickerMode === PICKER_MODE_AUTONAME) return store.autoNameModel;
+    if (activePickerMode === PICKER_MODE_REHAB) return store.rehabModel;
     if (activePickerMode === PICKER_MODE_ADD_VARIANT) {
         return (pickerOptions && typeof pickerOptions.selectedId === 'string') ? pickerOptions.selectedId : '';
     }
     return store.selectedModel;
+}
+
+function isUtilityPickerMode() {
+    return activePickerMode === PICKER_MODE_AUTONAME || activePickerMode === PICKER_MODE_REHAB;
 }
 
 /**
@@ -403,8 +410,8 @@ export function renderModelMatrix() {
             bottomRow.appendChild(idRow);
 
             // Favorites are a chat-model shortcut, so they are not offered
-            // while picking a naming model.
-            if (activePickerMode !== PICKER_MODE_AUTONAME) {
+            // while picking a naming or examiner model.
+            if (!isUtilityPickerMode()) {
                 bottomRow.appendChild(createFavoriteStar(m.id));
             }
 
@@ -422,8 +429,8 @@ export function renderModelMatrix() {
                 renderModelMatrix();
             };
             // Thinking preservation is a chat-completion concept, so it is not
-            // offered while picking a naming model.
-            if (activePickerMode !== PICKER_MODE_AUTONAME) {
+            // offered while picking a naming or examiner model.
+            if (!isUtilityPickerMode()) {
                 bottomRow.appendChild(preserveBtn);
             }
 
@@ -457,7 +464,7 @@ export function renderModelMatrix() {
                     renderModelMatrix();
                 };
             }
-            if (activePickerMode !== PICKER_MODE_AUTONAME) {
+            if (!isUtilityPickerMode()) {
                 bottomRow.appendChild(hideBtn);
             }
             btn.appendChild(bottomRow);
@@ -477,24 +484,34 @@ export function renderModelMatrix() {
 /** Title, subtitle and the Copilot-cost warning, per picker mode. */
 function updateModalChrome() {
     const isNaming = activePickerMode === PICKER_MODE_AUTONAME;
+    const isRehab = activePickerMode === PICKER_MODE_REHAB;
+    const isAdding = activePickerMode === PICKER_MODE_ADD_VARIANT;
     const titleEl = document.getElementById('model-modal-title');
     const subtitleEl = document.getElementById('model-modal-subtitle');
     const warnEl = document.getElementById('model-modal-cost-warning');
 
-    const isAdding = activePickerMode === PICKER_MODE_ADD_VARIANT;
     if (titleEl) {
-        titleEl.textContent = isNaming
-            ? 'Select Naming & Foldering Model'
-            : (isAdding ? 'Add Response From Model' : 'Select AI Model');
+        if (isNaming) titleEl.textContent = 'Select Naming & Foldering Model';
+        else if (isRehab) titleEl.textContent = 'Select Examiner Model';
+        else if (isAdding) titleEl.textContent = 'Add Response From Model';
+        else titleEl.textContent = 'Select AI Model';
     }
     if (subtitleEl) {
-        subtitleEl.textContent = isNaming
-            ? 'Used by Auto Name and Auto Folder'
-            : (isAdding ? 'Generates another reply for this turn, beside the existing ones' : 'Used for chat completions');
+        if (isNaming) subtitleEl.textContent = 'Used by Auto Name and Auto Folder';
+        else if (isRehab) subtitleEl.textContent = 'Conducts Rehab exams and grades your answers';
+        else if (isAdding) subtitleEl.textContent = 'Generates another reply for this turn, beside the existing ones';
+        else subtitleEl.textContent = 'Used for chat completions';
     }
     if (warnEl) {
-        const showWarn = isNaming && isCopilotNamingModel(store.autoNameModel);
+        const showWarn = (isNaming && isCopilotNamingModel(store.autoNameModel))
+            || (isRehab && isMeteredRehabModel(store.rehabModel));
         warnEl.classList.toggle('hidden', !showWarn);
+        const warnText = warnEl.querySelector('span');
+        if (warnText) {
+            warnText.textContent = isRehab
+                ? 'Metered model: generating and grading Rehab exams consumes upstream credits.'
+                : 'Metered model: each Auto Name run consumes upstream credits per chat.';
+        }
     }
 }
 
@@ -516,6 +533,22 @@ function applyPickerSelection(modelId) {
         return;
     }
 
+    if (activePickerMode === PICKER_MODE_REHAB) {
+        const onSelect = (pickerOptions && typeof pickerOptions.onSelect === 'function') ? pickerOptions.onSelect : null;
+        store.rehabModel = modelId;
+        persistRehabModel();
+        renderModelMatrix();
+        closeModelModal();
+        if (onSelect) {
+            try {
+                onSelect(modelId);
+            } catch (e) {
+                console.error('Rehab model callback failed', e);
+            }
+        }
+        return;
+    }
+
     if (activePickerMode === PICKER_MODE_AUTONAME) {
         store.autoNameModel = modelId;
         persistAutoNameModel();
@@ -529,12 +562,13 @@ function applyPickerSelection(modelId) {
 }
 
 /**
- * `options` is only read in addVariant mode: `{ selectedId, onSelect }`, where
- * onSelect receives the picked model id after the modal has closed.
+ * `options` is read in addVariant and rehab modes: `{ selectedId, onSelect }`,
+ * where onSelect receives the picked model id after the modal has closed.
  */
 export function openModelModal(mode, options) {
     let nextMode = PICKER_MODE_CHAT;
     if (mode === PICKER_MODE_AUTONAME) nextMode = PICKER_MODE_AUTONAME;
+    else if (mode === PICKER_MODE_REHAB) nextMode = PICKER_MODE_REHAB;
     else if (mode === PICKER_MODE_ADD_VARIANT) nextMode = PICKER_MODE_ADD_VARIANT;
 
     // Changing the chat model mid-generation breaks the in-flight request;
@@ -544,13 +578,14 @@ export function openModelModal(mode, options) {
             alert('A naming run is already in progress. Please wait for it to finish.');
             return;
         }
-    } else if (store.isProcessing) {
+    } else if (nextMode !== PICKER_MODE_REHAB && store.isProcessing) {
         alert('Please stop the current generation before changing models.');
         return;
     }
 
     activePickerMode = nextMode;
-    pickerOptions = (nextMode === PICKER_MODE_ADD_VARIANT && options && typeof options === 'object') ? options : null;
+    const acceptsOptions = nextMode === PICKER_MODE_ADD_VARIANT || nextMode === PICKER_MODE_REHAB;
+    pickerOptions = (acceptsOptions && options && typeof options === 'object') ? options : null;
 
     const modal = document.getElementById('model-modal');
     const box = document.getElementById('model-modal-box');
@@ -560,6 +595,11 @@ export function openModelModal(mode, options) {
     box.classList.add('translate-y-0');
     updateModalChrome();
     renderModelMatrix();
+}
+
+export function isModelModalOpen() {
+    const modal = document.getElementById('model-modal');
+    return Boolean(modal && !modal.classList.contains('pointer-events-none'));
 }
 
 export function closeModelModal() {
