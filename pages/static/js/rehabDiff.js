@@ -10,6 +10,7 @@ const MAX_LCS_LINES = 700;
 const CONTEXT_LINES = 3;
 const MAX_RENDER_LINES = 2500;
 const MAX_PARSE_LINES = 20000;
+const DIFF_GIT_RE = new RegExp('^diff --git a/(.+?) b/(.+)$');
 
 function splitLines(text) {
     if (typeof text !== 'string' || text === '') return [];
@@ -276,8 +277,7 @@ function formatHunksAsUnifiedText(fileEntry) {
             lines.push(`${num ? String(num).padStart(4, ' ') : '    '} ${prefix}${line.text}`);
         });
     });
-    return lines.join('
-');
+    return lines.join('\n');
 }
 
 /** Compact bounded diff digest handed to the Examiner LLM. */
@@ -290,8 +290,7 @@ export function buildExaminerDiffDigest(session, maxChars = REHAB_MAX_DIGEST_CHA
         if (used + block.length > maxChars) {
             const remaining = Math.max(0, maxChars - used - 80);
             if (remaining > 200) {
-                parts.push(block.slice(0, remaining) + '
-... [truncated to fit examiner budget] ...');
+                parts.push(block.slice(0, remaining) + '\n... [truncated to fit examiner budget] ...');
             } else {
                 parts.push(`... [${session.files.length - i} remaining file(s) omitted for budget] ...`);
             }
@@ -300,9 +299,7 @@ export function buildExaminerDiffDigest(session, maxChars = REHAB_MAX_DIGEST_CHA
         parts.push(block);
         used += block.length + 2;
     }
-    return parts.join('
-
-');
+    return parts.join('\n\n');
 }
 
 export function buildSingleFileDiffDigest(session, targetPath, maxChars = 12000) {
@@ -314,8 +311,7 @@ export function buildSingleFileDiffDigest(session, targetPath, maxChars = 12000)
         : null;
     if (matched) {
         const text = formatHunksAsUnifiedText(matched);
-        return text.length > maxChars ? text.slice(0, maxChars) + '
-... [truncated] ...' : text;
+        return text.length > maxChars ? text.slice(0, maxChars) + '\n... [truncated] ...' : text;
     }
     return buildExaminerDiffDigest(session, maxChars);
 }
@@ -389,6 +385,10 @@ function finalizeParsedGitFile(file) {
     };
 }
 
+function stripDiffPrefix(rawPath, prefix) {
+    return rawPath.startsWith(prefix) ? rawPath.slice(prefix.length) : rawPath;
+}
+
 export function parseUnifiedGitDiff(rawText, optionalTitle = '') {
     const lines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const files = [];
@@ -401,7 +401,7 @@ export function parseUnifiedGitDiff(rawText, optionalTitle = '') {
         if (line.startsWith('diff --git ')) {
             const done = finalizeParsedGitFile(current);
             if (done) files.push(done);
-            const match = /^diff --git a/(.+?) b/(.+)$/.exec(line);
+            const match = DIFF_GIT_RE.exec(line);
             current = {
                 path: match ? match[2] : 'diff.txt',
                 action: 'modify',
@@ -421,21 +421,21 @@ export function parseUnifiedGitDiff(rawText, optionalTitle = '') {
             continue;
         }
         if (line.startsWith('+++ ')) {
-            const rawPath = line.slice(4).trim().replace(/^b//, '');
-            if (rawPath && rawPath !== '/dev/null') {
+            const cleanPath = stripDiffPrefix(line.slice(4).trim(), 'b/');
+            if (cleanPath && cleanPath !== '/dev/null') {
                 if (!current) {
-                    current = { path: rawPath, action: 'modify', _hunks: [], added: 0, removed: 0 };
+                    current = { path: cleanPath, action: 'modify', _hunks: [], added: 0, removed: 0 };
                 } else {
-                    current.path = rawPath;
+                    current.path = cleanPath;
                 }
             }
             continue;
         }
         if (line.startsWith('--- ')) {
             if (!current) {
-                const rawPath = line.slice(4).trim().replace(/^a//, '');
-                if (rawPath && rawPath !== '/dev/null') {
-                    current = { path: rawPath, action: 'modify', _hunks: [], added: 0, removed: 0 };
+                const cleanPath = stripDiffPrefix(line.slice(4).trim(), 'a/');
+                if (cleanPath && cleanPath !== '/dev/null') {
+                    current = { path: cleanPath, action: 'modify', _hunks: [], added: 0, removed: 0 };
                 }
             }
             continue;
