@@ -76,6 +76,23 @@ export function renderChat(preserveScroll = false) {
     lucide.createIcons();
 }
 
+async function sendUserMessage(text) {
+    applyActiveTokenLimit();
+    if (countTokens(text) > store.activeTokenLimit) return false;
+
+    const active = getActiveConversation();
+    if (!active) return false;
+
+    // Stamped at send time so the token counter can bucket usage by day.
+    active.messages.push({ role: 'user', content: text, ts: Date.now() });
+    updateTokenCount();
+    touchConversation(active.id);
+    renderSidebar();
+
+    await triggerAPI();
+    return true;
+}
+
 export async function handleSend() {
     const promptInput = document.getElementById('prompt-input');
     if (!promptInput) return;
@@ -91,36 +108,36 @@ export async function handleSend() {
     const active = getActiveConversation();
     if (!active) return;
 
-    // Stamped at send time so the token counter can bucket usage by day.
-    active.messages.push({ role: 'user', content: text, ts: Date.now() });
     promptInput.value = '';
     clearStaged();
-    updateTokenCount();
-    touchConversation(active.id);
-    renderSidebar();
+    await sendUserMessage(text);
+}
 
-    await triggerAPI();
+export async function sendQuickMessage(rawText) {
+    if (store.isProcessing) return;
+    const text = typeof rawText === 'string' ? rawText.trim() : '';
+    if (!text) return;
+    await sendUserMessage(text);
 }
 
 function setProcessingUI(isProcessing) {
     const sendBtn = document.getElementById('send-btn');
-    const continueBtn = document.getElementById('continue-btn');
-    if (!sendBtn || !continueBtn) return;
+    const approveBtn = document.getElementById('approve-btn');
+    if (!sendBtn || !approveBtn) return;
 
     if (isProcessing) {
         sendBtn.disabled = false;
         sendBtn.innerHTML = '<i data-lucide="square" class="w-5 h-5 text-gb-bgDarkest fill-current"></i> Stop';
         sendBtn.classList.remove('bg-gb-blue', 'hover:bg-gb-blueAccent');
         sendBtn.classList.add('bg-gb-red', 'hover:bg-gb-redAccent');
-        continueBtn.disabled = true;
-        continueBtn.classList.add('opacity-50', 'cursor-not-allowed');
+        approveBtn.disabled = true;
+        approveBtn.classList.add('opacity-50', 'cursor-not-allowed');
     } else {
         sendBtn.classList.add('bg-gb-blue', 'hover:bg-gb-blueAccent');
         sendBtn.classList.remove('bg-gb-red', 'hover:bg-gb-redAccent');
         sendBtn.innerHTML = '<i data-lucide="send" class="w-5 h-5 text-gb-bgDarkest"></i> Send';
-        // Previously never undone, which left Continue dead after the first reply.
-        continueBtn.disabled = false;
-        continueBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        approveBtn.disabled = false;
+        approveBtn.classList.remove('opacity-50', 'cursor-not-allowed');
     }
     lucide.createIcons();
 }

@@ -8,7 +8,7 @@ import { openSettingsModal, closeSettingsModal, addEndpoint, addProviderGroup, s
 import { renderSidebar, initConversations, createNewChat, createNewFolder, saveConversations, startAutoNaming, startAutoFolder, setSidebarViewMode, wireChatsModal, closeChatsModal } from './sidebar.js';
 import { wireAutoFolderModal, closeAutoFolderModal } from './autoFolderModal.js';
 import { wireSaveProgressModal, closeSaveProgressModal, isSaveProgressActive } from './saveProgress.js';
-import { renderChat, handleSend } from './chat.js';
+import { renderChat, handleSend, sendQuickMessage } from './chat.js';
 import { wireChatNav } from './chatNav.js';
 import { closeActiveDropdown } from './messageActions.js';
 import { closePopupMenu } from './popupMenu.js';
@@ -18,7 +18,6 @@ import { wireCodeBlocks } from './codeblock.js';
 import { wireSearchModal, closeSearchModal, isSearchModalOpen } from './search.js';
 import { wireTokenCounterModal, closeTokenCounterModal } from './tokenCounterModal.js';
 import { wireComposer, closePasteContextModal } from './composerView.js';
-import { hasStaged } from './composer.js';
 import { wireImportChat, isImportChatOpen, requestCloseImportChat } from './importChatView.js';
 import { wireCopilotQuota } from './copilotQuota.js';
 import { wireQuotaMeter } from './quotaMeter.js';
@@ -111,7 +110,7 @@ function wireEvents() {
 
     const promptInput = document.getElementById('prompt-input');
     const sendBtn = document.getElementById('send-btn');
-    const continueBtn = document.getElementById('continue-btn');
+    const approveBtn = document.getElementById('approve-btn');
 
     promptInput.addEventListener('input', updateTokenCount);
     promptInput.addEventListener('keydown', (e) => {
@@ -129,14 +128,11 @@ function wireEvents() {
         handleSend();
     });
 
-    continueBtn.addEventListener('click', () => {
-        // Only inject the boilerplate when the user has not typed their own nudge.
-        // A staged payload is a real prompt even when the request box is empty.
-        if (!promptInput.value.trim() && !hasStaged()) {
-            promptInput.value = 'Please continue exactly where you left off, preserving any open code blocks or formatting.';
-        }
-        handleSend();
-    });
+    if (approveBtn) {
+        approveBtn.addEventListener('click', () => {
+            sendQuickMessage('Looks Good Go ahead');
+        });
+    }
 
     const foldersModeBtn = document.getElementById('view-mode-folders-btn');
     const recentModeBtn = document.getElementById('view-mode-recent-btn');

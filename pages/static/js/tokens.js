@@ -22,8 +22,8 @@ export function applyActiveTokenLimit() {
 function setTokenLimitExceededState(isExceeded) {
     const tokenCount = document.getElementById('token-count');
     const sendBtn = document.getElementById('send-btn');
-    const continueBtn = document.getElementById('continue-btn');
-    if (!tokenCount || !sendBtn || !continueBtn) return;
+    const approveBtn = document.getElementById('approve-btn');
+    if (!tokenCount || !sendBtn || !approveBtn) return;
 
     if (isExceeded) {
         tokenCount.className = 'text-xs text-gb-redAccent font-bold uppercase tracking-wider';
@@ -31,8 +31,8 @@ function setTokenLimitExceededState(isExceeded) {
             sendBtn.disabled = true;
             sendBtn.classList.add('opacity-50', 'cursor-not-allowed');
         }
-        continueBtn.disabled = true;
-        continueBtn.classList.add('opacity-50', 'cursor-not-allowed');
+        approveBtn.disabled = true;
+        approveBtn.classList.add('opacity-50', 'cursor-not-allowed');
         return;
     }
 
@@ -40,8 +40,8 @@ function setTokenLimitExceededState(isExceeded) {
     if (!store.isProcessing) {
         sendBtn.disabled = false;
         sendBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-        continueBtn.disabled = false;
-        continueBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        approveBtn.disabled = false;
+        approveBtn.classList.remove('opacity-50', 'cursor-not-allowed');
     }
 }
 

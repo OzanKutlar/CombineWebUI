@@ -8,13 +8,14 @@ listen on a port, is switched off before Qt starts.
 """
 import base64
 import binascii
+import ctypes
 import json
 import os
 import signal
 import sys
 
-from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QObject, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QObject, QRectF, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEnginePage,
@@ -32,6 +33,9 @@ from src.desktop.asgi_bridge import MAX_BODY_BYTES, AsgiBridge, BridgeError
 from src.desktop.assets import guess_mime, read_asset, resolve_page_file
 
 APP_NAME = 'CombineWebUI'
+APP_USER_MODEL_ID = 'CombineWebUI.Desktop'
+APP_ICON_PATH = STATIC_DIR / 'icons' / 'logo.svg'
+APP_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 SCHEME = 'app'
 HOST = 'ui'
 START_URL = 'app://ui/index.html'
@@ -73,6 +77,53 @@ def _harden_environment():
         os.environ[CHROMIUM_FLAGS_ENV] = ' '.join(kept)
         logger.warn(f'Removed remote debugging flags from {CHROMIUM_FLAGS_ENV}')
     return [sys.argv[0] if sys.argv else APP_NAME]
+
+
+def _set_windows_app_id():
+    """Detaches the Windows taskbar icon from python.exe before Qt starts."""
+    if sys.platform != 'win32':
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError) as e:
+        logger.debug(f'Could not set Windows AppUserModelID: {e}')
+
+
+def _render_svg_pixmap(renderer, size):
+    image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        renderer.render(painter, QRectF(0, 0, size, size))
+    finally:
+        painter.end()
+    return QPixmap.fromImage(image)
+
+
+def _load_app_icon(path=APP_ICON_PATH):
+    """Rasterizes logo.svg at standard sizes so Dock and taskbar icons stay crisp."""
+    if not path or not path.is_file():
+        logger.warn(f'Desktop app icon not found at {path}')
+        return QIcon()
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+        renderer = QSvgRenderer(str(path))
+        if renderer.isValid():
+            icon = QIcon()
+            for size in APP_ICON_SIZES:
+                pixmap = _render_svg_pixmap(renderer, size)
+                if not pixmap.isNull():
+                    icon.addPixmap(pixmap)
+            if not icon.isNull():
+                return icon
+    except Exception as e:
+        logger.warn(f'Could not rasterize desktop icon {path}: {type(e).__name__}: {e}')
+    icon = QIcon(str(path))
+    if icon.isNull():
+        logger.warn(f'Could not load desktop icon from {path}')
+    return icon
 
 
 def _register_scheme():
@@ -295,13 +346,13 @@ class AppPage(QWebEnginePage):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, profile, bridge):
+    def __init__(self, profile, bridge, icon=None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.resize(*WINDOW_SIZE)
-        icon = QIcon(str(STATIC_DIR / 'icons' / 'logo.svg'))
-        if not icon.isNull():
-            self.setWindowIcon(icon)
+        window_icon = icon if icon is not None else _load_app_icon()
+        if not window_icon.isNull():
+            self.setWindowIcon(window_icon)
         self._view = QWebEngineView(self)
         self._page = AppPage(profile, self._view)
         self._channel = QWebChannel(self._page)
@@ -407,11 +458,16 @@ def _dispose(window):
 def run_desktop():
     """Opens the window and blocks until it closes. Returns the process exit code."""
     qt_argv = _harden_environment()
+    _set_windows_app_id()
     _register_scheme()
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(qt_argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
+    app.setDesktopFileName(PROFILE_NAME)
+    icon = _load_app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
     asgi = AsgiBridge(_load_server_app)
     try:
         asgi.start()
@@ -422,7 +478,7 @@ def run_desktop():
     guard = None
     try:
         profile = _build_profile(app)
-        window = MainWindow(profile, WebBridge(asgi, app))
+        window = MainWindow(profile, WebBridge(asgi, app), icon=icon)
         window.show()
         # Installed only now: app.quit() before exec() would be ignored.
         guard = _InterruptGuard(app)

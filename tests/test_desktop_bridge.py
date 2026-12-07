@@ -2,6 +2,7 @@ import asyncio
 import importlib
 import importlib.util
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WAIT_SECONDS = 5.0
 POLL_SECONDS = 0.02
 HAS_FASTAPI = importlib.util.find_spec('fastapi') is not None
+HAS_PYSIDE6 = importlib.util.find_spec('PySide6') is not None
 
 
 class RecordingSink:
@@ -225,6 +227,56 @@ class BoundaryTests(unittest.TestCase):
                 "        print('Qt import skipped:', e)\n"
                 "sys.exit(1 if 'uvicorn' in sys.modules else 0)\n")
         result = subprocess.run([sys.executable, '-c', code], cwd=str(ROOT), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+@unittest.skipUnless(HAS_PYSIDE6, 'PySide6 is not installed')
+class DesktopIconTests(unittest.TestCase):
+    def test_windows_app_id_sets_explicit_model_id_on_win32(self):
+        try:
+            import src.desktop.app as app_mod
+        except ImportError as e:
+            self.skipTest(f'Qt import skipped: {e}')
+        fake_shell32 = mock.Mock()
+        fake_windll = mock.Mock(shell32=fake_shell32)
+        with mock.patch.object(app_mod.sys, 'platform', 'win32'), \
+                mock.patch.object(app_mod.ctypes, 'windll', fake_windll, create=True):
+            app_mod._set_windows_app_id()
+        fake_shell32.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with(app_mod.APP_USER_MODEL_ID)
+
+    def test_windows_app_id_is_noop_off_windows(self):
+        try:
+            import src.desktop.app as app_mod
+        except ImportError as e:
+            self.skipTest(f'Qt import skipped: {e}')
+        fake_shell32 = mock.Mock()
+        fake_windll = mock.Mock(shell32=fake_shell32)
+        with mock.patch.object(app_mod.sys, 'platform', 'darwin'), \
+                mock.patch.object(app_mod.ctypes, 'windll', fake_windll, create=True):
+            app_mod._set_windows_app_id()
+        fake_shell32.SetCurrentProcessExplicitAppUserModelID.assert_not_called()
+
+    def test_load_app_icon_rasterizes_logo_svg_sizes(self):
+        code = (
+            'from pathlib import Path\n'
+            'import sys\n'
+            'try:\n'
+            '    from PySide6.QtWidgets import QApplication\n'
+            '    import src.desktop.app as app_mod\n'
+            'except ImportError as e:\n'
+            "    print('Qt import skipped:', e)\n"
+            '    sys.exit(0)\n'
+            "app = QApplication(['test'])\n"
+            'icon = app_mod._load_app_icon()\n'
+            "assert not icon.isNull(), 'Expected non-null desktop icon'\n"
+            'sizes = {(s.width(), s.height()) for s in icon.availableSizes()}\n'
+            'for expected in app_mod.APP_ICON_SIZES:\n'
+            "    assert (expected, expected) in sizes, f'Missing icon size {expected}: {sizes}'\n"
+            "missing = app_mod._load_app_icon(Path('nonexistent_logo.svg'))\n"
+            "assert missing.isNull(), 'Missing icon file should return a null QIcon'\n"
+        )
+        env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
+        result = subprocess.run([sys.executable, '-c', code], cwd=str(ROOT), env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
