@@ -35,6 +35,7 @@ from src.prune_cache import (
 from src.prune_core import (
     count_tokens,
     desired_prune_paths,
+    file_block_key,
     handle_prune_payload,
     normalize_path,
     read_baseline,
@@ -282,7 +283,7 @@ class Thread:
         total = 0
         for index, keys in held.items():
             for block in scan_file_blocks_for_text(read_baseline(self.messages[index])):
-                if not block['isPruned'] and normalize_path(block['path']) in keys:
+                if not block['isPruned'] and (file_block_key(block) in keys or normalize_path(block['path']) in keys):
                     total += count_tokens(block['content'])
         return total
 

@@ -7,6 +7,7 @@ import {
     rebuildMessageContent,
     invalidateFileIndex,
     normalizePath,
+    fileBlockKey,
     sanitizeReason,
     LEGACY_PRUNE_SOURCE,
     migrateModelPrunes,
@@ -168,8 +169,12 @@ function buildPathTokenMap(messages, limit) {
         const baseline = getBaseline(msg);
         if (!baseline || baseline.indexOf('FILE: ') === -1) continue;
         scanFileBlocksForText(baseline).forEach(b => {
-            const key = normalizePath(b.path);
-            if (key && !b.isPruned) map.set(key, (map.get(key) || 0) + countTokens(b.content || ''));
+            if (b.isPruned) return;
+            const tokens = countTokens(b.content || '');
+            const fullKey = fileBlockKey(b);
+            const barePath = normalizePath(b.path);
+            if (fullKey) map.set(fullKey, (map.get(fullKey) || 0) + tokens);
+            if (barePath && barePath !== fullKey) map.set(barePath, (map.get(barePath) || 0) + tokens);
         });
     }
     return map;

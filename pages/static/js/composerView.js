@@ -13,6 +13,8 @@ import {
     composePrompt,
     toggleFileRemoved,
     toggleSectionRemoved,
+    setRepoRemoved,
+    isRepoFullyRemoved,
     isFileRemoved,
     isSectionRemoved,
     onComposerChange
@@ -28,10 +30,12 @@ import {
  */
 
 const FILES_PANEL = 'files';
+const REPO_PREFIX = 'repo-';
 const SECTION_PREFIX = 'sec-';
 const COPY_FEEDBACK_MS = 2000;
 
 let activePanel = FILES_PANEL;
+let activeRepoName = '';
 
 function el(id) {
     return document.getElementById(id);
@@ -65,15 +69,18 @@ function fileTokens(file) {
     return countTokens((file && file.content) || '');
 }
 
-function activeFileStats(files) {
+function activeFileStats(files, indices) {
     let count = 0;
     let tokens = 0;
-    files.forEach((file, i) => {
+    const list = Array.isArray(indices) ? indices : files.map((_, i) => i);
+    list.forEach(i => {
         if (isFileRemoved(i)) return;
+        const file = files[i];
+        if (!file) return;
         count += 1;
         tokens += fileTokens(file);
     });
-    return { count, tokens };
+    return { count, tokens, total: list.length };
 }
 
 function activeSectionCount(sections) {
@@ -121,18 +128,34 @@ function buildBarAction(iconName, label, title, onClick, danger) {
     return btn;
 }
 
-function buildFilesChip(files) {
-    const stats = activeFileStats(files);
-    const removed = files.length - stats.count;
+function buildRepoChip(repo, repoIndex, files) {
+    const stats = activeFileStats(files, repo.fileIndices);
+    const removed = stats.total - stats.count;
+    const label = stats.count === 0
+        ? 'Repo ' + repo.name
+        : 'Repo ' + repo.name + ' added' + (removed > 0 ? ' \u00b7 ' + removed + ' removed' : '');
+    const title = 'View and manage ' + plural(stats.total, 'file') + ' in repo ' + repo.name;
+    return buildChip('git-branch', label, stats.tokens, title, stats.count === 0,
+        () => openPasteContextModal(REPO_PREFIX + repoIndex));
+}
+
+function buildFilesChip(files, indices) {
+    const stats = activeFileStats(files, indices);
+    const removed = stats.total - stats.count;
     const label = plural(stats.count, 'file') + (removed > 0 ? ' \u00b7 ' + removed + ' removed' : '');
     return buildChip('folder-open', label, stats.tokens, 'View and manage the pasted files',
         stats.count === 0, () => openPasteContextModal(FILES_PANEL));
 }
 
+function sectionLabel(section) {
+    return section.repository ? section.title + ' \u00b7 ' + section.repository : section.title;
+}
+
 function buildSectionChip(section, index) {
     const removed = isSectionRemoved(index);
-    const title = removed ? section.title + ' (removed, click to review)' : 'View ' + section.title;
-    return buildChip(section.icon || 'file-text', section.title, countTokens(section.body || ''), title,
+    const display = sectionLabel(section);
+    const title = removed ? display + ' (removed, click to review)' : 'View ' + display;
+    return buildChip(section.icon || 'file-text', display, countTokens(section.body || ''), title,
         removed, () => openPasteContextModal(SECTION_PREFIX + index));
 }
 
@@ -154,7 +177,11 @@ export function renderComposerBar() {
     bar.appendChild(label);
 
     const files = staged.parsed.files;
-    if (files.length > 0) bar.appendChild(buildFilesChip(files));
+    const repos = staged.parsed.repositories || [];
+    const loose = staged.parsed.looseFileIndices || [];
+    repos.forEach((repo, rIdx) => bar.appendChild(buildRepoChip(repo, rIdx, files)));
+    if (loose.length > 0) bar.appendChild(buildFilesChip(files, loose));
+    else if (repos.length === 0 && files.length > 0) bar.appendChild(buildFilesChip(files));
     staged.parsed.sections.forEach((section, i) => bar.appendChild(buildSectionChip(section, i)));
 
     const spacer = document.createElement('span');
@@ -282,7 +309,16 @@ function setModalVisible(visible) {
 
 export function openPasteContextModal(panelId) {
     if (!hasStaged()) return;
-    activePanel = (typeof panelId === 'string' && panelId) ? panelId : FILES_PANEL;
+    const staged = getStaged();
+    const repos = (staged && staged.parsed && staged.parsed.repositories) ? staged.parsed.repositories : [];
+    const defaultPanel = repos.length > 0 ? REPO_PREFIX + '0' : FILES_PANEL;
+    activePanel = (typeof panelId === 'string' && panelId) ? panelId : defaultPanel;
+    if (activePanel.indexOf(REPO_PREFIX) === 0) {
+        const rIdx = Number(activePanel.slice(REPO_PREFIX.length));
+        activeRepoName = repos[rIdx] ? repos[rIdx].name : '';
+    } else {
+        activeRepoName = '';
+    }
     setModalVisible(true);
     renderModal();
 }
@@ -291,9 +327,17 @@ export function closePasteContextModal() {
     setModalVisible(false);
 }
 
+function hasLooseFiles(parsed) {
+    const loose = parsed.looseFileIndices || [];
+    const repos = parsed.repositories || [];
+    return loose.length > 0 || (repos.length === 0 && parsed.files.length > 0);
+}
+
 function panelIds(staged) {
     const ids = [];
-    if (staged.parsed.files.length > 0) ids.push(FILES_PANEL);
+    const repos = staged.parsed.repositories || [];
+    repos.forEach((_, i) => ids.push(REPO_PREFIX + i));
+    if (hasLooseFiles(staged.parsed)) ids.push(FILES_PANEL);
     staged.parsed.sections.forEach((_, i) => ids.push(SECTION_PREFIX + i));
     return ids;
 }
@@ -360,18 +404,20 @@ function buildActionButton(action) {
     return btn;
 }
 
-function setToggleButton(btn, removed) {
+function setToggleButton(btn, removed, restoreText) {
+    const addLabel = restoreText || 'Restore';
     btn.classList.toggle('ctx-action-restore', removed);
     btn.classList.toggle('ctx-action-danger', !removed);
-    btn.innerHTML = iconHtml(removed ? 'rotate-ccw' : 'trash-2') + '<span>' + (removed ? 'Restore' : 'Remove') + '</span>';
-    btn.title = removed ? 'Put this back into the prompt' : 'Leave this out of the prompt';
+    btn.innerHTML = iconHtml(removed ? (addLabel === 'Add' ? 'plus' : 'rotate-ccw') : 'trash-2')
+        + '<span>' + (removed ? addLabel : 'Remove') + '</span>';
+    btn.title = removed ? 'Add this back into the prompt' : 'Leave this out of the prompt';
 }
 
 function applyFileState(row, index) {
     const removed = isFileRemoved(index);
     row.classList.toggle('ctx-file-removed', removed);
     const btn = row.querySelector('[data-ctx-action="toggle-file"]');
-    if (btn) setToggleButton(btn, removed);
+    if (btn) setToggleButton(btn, removed, 'Add');
 }
 
 /** Content is only put in the DOM while the row is open. */
@@ -392,9 +438,11 @@ function toggleFileBody(row, file) {
     row.classList.add('ctx-file-open');
 }
 
-function buildFileRow(file, index) {
+function buildFileRow(file, index, onAfterToggle) {
     const row = document.createElement('div');
     row.className = 'ctx-file-row';
+    row.setAttribute('data-file-index', String(index));
+    row.setAttribute('data-file-path', (file.path || '').toLowerCase());
 
     const head = document.createElement('div');
     head.className = 'ctx-file-head';
@@ -419,6 +467,7 @@ function buildFileRow(file, index) {
         e.stopPropagation();
         if (!toggleFileRemoved(index)) return;
         applyFileState(row, index);
+        if (typeof onAfterToggle === 'function') onAfterToggle();
         refreshIcons();
     };
     head.appendChild(toggle);
@@ -429,10 +478,82 @@ function buildFileRow(file, index) {
     return row;
 }
 
-function buildFilesPanel(files) {
+function buildFilterBar(placeholder, listContainer) {
+    const wrap = document.createElement('div');
+    wrap.className = 'ctx-filter-bar';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'ctx-filter-input';
+    input.placeholder = placeholder;
+    input.setAttribute('aria-label', placeholder);
+    input.addEventListener('input', () => {
+        const q = input.value.trim().toLowerCase();
+        listContainer.querySelectorAll('.ctx-file-row').forEach(row => {
+            const p = row.getAttribute('data-file-path') || '';
+            row.classList.toggle('hidden', Boolean(q) && p.indexOf(q) === -1);
+        });
+    });
+    wrap.appendChild(input);
+    return wrap;
+}
+
+function setRepoBulkButton(btn, repoName) {
+    const allRemoved = isRepoFullyRemoved(repoName);
+    btn.classList.toggle('ctx-action-restore', allRemoved);
+    btn.classList.toggle('ctx-action-danger', !allRemoved);
+    btn.innerHTML = iconHtml(allRemoved ? 'plus' : 'trash-2') + '<span>' + (allRemoved ? 'Add repo' : 'Remove repo') + '</span>';
+    btn.title = allRemoved ? 'Add every file in this repository back' : 'Remove every file in this repository';
+}
+
+function updateRepoPanelHeader(repo, repoIndex, files) {
+    const sub = el('paste-ctx-repo-sub-' + repoIndex);
+    if (sub) {
+        const stats = activeFileStats(files, repo.fileIndices);
+        sub.textContent = stats.count + ' of ' + plural(stats.total, 'file') + ' included \u00b7 ' + tokenLabel(stats.tokens);
+    }
+    const tab = document.querySelector('#paste-ctx-tabs [data-panel="' + REPO_PREFIX + repoIndex + '"]');
+    if (tab) tab.classList.toggle('ctx-tab-removed', isRepoFullyRemoved(repo.name));
+    const bulk = el('paste-ctx-repo-bulk-' + repoIndex);
+    if (bulk) setRepoBulkButton(bulk, repo.name);
+}
+
+function buildRepoPanel(repo, repoIndex, files) {
+    const panelId = REPO_PREFIX + repoIndex;
+    const shell = buildPanelShell(panelId, 'Repo ' + repo.name);
+    shell.sub.id = 'paste-ctx-repo-sub-' + repoIndex;
+
+    const bulkBtn = buildActionButton('toggle-repo');
+    bulkBtn.id = 'paste-ctx-repo-bulk-' + repoIndex;
+    setRepoBulkButton(bulkBtn, repo.name);
+    bulkBtn.onclick = () => {
+        const nextRemoved = !isRepoFullyRemoved(repo.name);
+        if (!setRepoRemoved(repo.name, nextRemoved)) return;
+        shell.body.querySelectorAll('.ctx-file-row').forEach(row => {
+            const idx = Number(row.getAttribute('data-file-index'));
+            if (Number.isInteger(idx)) applyFileState(row, idx);
+        });
+        updateRepoPanelHeader(repo, repoIndex, files);
+        refreshIcons();
+    };
+    shell.actions.appendChild(bulkBtn);
+
+    if (repo.fileIndices.length > 5) {
+        shell.body.appendChild(buildFilterBar('Filter files in ' + repo.name + '...', shell.body));
+    }
+    repo.fileIndices.forEach(i => {
+        shell.body.appendChild(buildFileRow(files[i], i, () => updateRepoPanelHeader(repo, repoIndex, files)));
+    });
+    return shell.panel;
+}
+
+function buildFilesPanel(files, indices) {
     const shell = buildPanelShell(FILES_PANEL, 'Files');
     shell.sub.id = 'paste-ctx-files-sub';
-    files.forEach((file, i) => shell.body.appendChild(buildFileRow(file, i)));
+    const list = Array.isArray(indices) ? indices : files.map((_, i) => i);
+    if (list.length > 5) {
+        shell.body.appendChild(buildFilterBar('Filter files...', shell.body));
+    }
+    list.forEach(i => shell.body.appendChild(buildFileRow(files[i], i)));
     return shell.panel;
 }
 
@@ -499,11 +620,17 @@ function updateModalSummary() {
     const staged = getStaged();
     if (!staged) return;
     const { files, sections } = staged.parsed;
+    const repos = staged.parsed.repositories || [];
+    const loose = staged.parsed.looseFileIndices || [];
     const stats = activeFileStats(files);
+
+    repos.forEach((repo, rIdx) => updateRepoPanelHeader(repo, rIdx, files));
 
     const filesSub = el('paste-ctx-files-sub');
     if (filesSub) {
-        filesSub.textContent = stats.count + ' of ' + plural(files.length, 'file') + ' included \u00b7 ' + tokenLabel(stats.tokens);
+        const looseIndices = loose.length > 0 ? loose : files.map((_, i) => i);
+        const looseStats = activeFileStats(files, looseIndices);
+        filesSub.textContent = looseStats.count + ' of ' + plural(looseStats.total, 'file') + ' included \u00b7 ' + tokenLabel(looseStats.tokens);
     }
 
     const summary = el('paste-ctx-summary');
@@ -511,6 +638,10 @@ function updateModalSummary() {
     const input = promptBox();
     const total = countTokens(composePrompt(input ? input.value : ''));
     const parts = [];
+    if (repos.length > 0) {
+        const activeRepos = repos.filter(r => !isRepoFullyRemoved(r.name)).length;
+        parts.push(activeRepos + '/' + plural(repos.length, 'repo'));
+    }
     if (files.length > 0) parts.push(stats.count + '/' + files.length + ' files');
     if (sections.length > 0) parts.push(activeSectionCount(sections) + '/' + sections.length + ' sections');
     parts.push(tokenLabel(total) + ' will be sent');
@@ -526,6 +657,12 @@ function renderModal() {
         return;
     }
 
+    const repos = staged.parsed.repositories || [];
+    if (activeRepoName) {
+        const matchIdx = repos.findIndex(r => r.name === activeRepoName);
+        if (matchIdx !== -1) activePanel = REPO_PREFIX + matchIdx;
+    }
+
     const ids = panelIds(staged);
     if (ids.length === 0) {
         closePasteContextModal();
@@ -537,12 +674,19 @@ function renderModal() {
     host.innerHTML = '';
 
     const files = staged.parsed.files;
-    if (files.length > 0) {
-        rail.appendChild(buildRailTab(FILES_PANEL, 'folder-open', 'Files (' + files.length + ')'));
-        host.appendChild(buildFilesPanel(files));
+    repos.forEach((repo, rIdx) => {
+        rail.appendChild(buildRailTab(REPO_PREFIX + rIdx, 'git-branch', 'Repo ' + repo.name + ' (' + repo.fileIndices.length + ')'));
+        host.appendChild(buildRepoPanel(repo, rIdx, files));
+    });
+    if (hasLooseFiles(staged.parsed)) {
+        const looseIndices = (staged.parsed.looseFileIndices && staged.parsed.looseFileIndices.length > 0)
+            ? staged.parsed.looseFileIndices
+            : files.map((_, i) => i);
+        rail.appendChild(buildRailTab(FILES_PANEL, 'folder-open', 'Files (' + looseIndices.length + ')'));
+        host.appendChild(buildFilesPanel(files, looseIndices));
     }
     staged.parsed.sections.forEach((section, i) => {
-        rail.appendChild(buildRailTab(SECTION_PREFIX + i, section.icon || 'file-text', section.title));
+        rail.appendChild(buildRailTab(SECTION_PREFIX + i, section.icon || 'file-text', sectionLabel(section)));
         host.appendChild(buildSectionPanel(section, i));
         applySectionState(i);
     });
@@ -555,6 +699,12 @@ function renderModal() {
         panels: ids,
         onSwitch: (id) => {
             activePanel = id;
+            if (id.indexOf(REPO_PREFIX) === 0) {
+                const rIdx = Number(id.slice(REPO_PREFIX.length));
+                activeRepoName = repos[rIdx] ? repos[rIdx].name : '';
+            } else {
+                activeRepoName = '';
+            }
         }
     });
     switchTo(activePanel);

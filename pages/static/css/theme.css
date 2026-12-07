@@ -690,6 +690,12 @@ body {
     border-color: rgb(var(--gb-aqua-accent) / 0.35);
 }
 
+.prune-badge-repo {
+    color: rgb(var(--gb-blue-accent));
+    background: rgb(var(--gb-blue-accent) / 0.12);
+    border-color: rgb(var(--gb-blue-accent) / 0.35);
+}
+
 .prune-badge-dup {
     color: rgb(var(--gb-purple-accent));
     background: rgb(var(--gb-purple-accent) / 0.12);
@@ -1733,6 +1739,27 @@ body {
 
 .ctx-section-removed .ctx-section-pre {
     opacity: 0.45;
+}
+
+.ctx-filter-bar {
+    flex-shrink: 0;
+    margin-bottom: 4px;
+}
+
+.ctx-filter-input {
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg));
+    color: rgb(var(--gb-fg-light));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    outline: none;
+}
+
+.ctx-filter-input:focus {
+    border-color: rgb(var(--gb-blue-accent));
 }
 
 .ctx-file-row {

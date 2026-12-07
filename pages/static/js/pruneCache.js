@@ -8,7 +8,7 @@ import {
     CONTEXT_PRESSURE_RATIO,
     MAX_CACHE_SCOPES
 } from './config.js';
-import { desiredPrunePaths, buildContentForPaths, normalizePath } from './pruneManual.js';
+import { desiredPrunePaths, buildContentForPaths, normalizePath, fileBlockKey } from './pruneManual.js';
 import { scanFileBlocksForText } from './promptParser.js';
 import { countTokens } from './tokens.js';
 
@@ -247,7 +247,8 @@ function pendingTokensFor(msg, keys) {
     const wanted = new Set(keys);
     let tokens = 0;
     scanFileBlocksForText(baseline).forEach(block => {
-        if (block && !block.isPruned && wanted.has(normalizePath(block.path))) {
+        if (!block || block.isPruned) return;
+        if (wanted.has(fileBlockKey(block)) || wanted.has(normalizePath(block.path))) {
             tokens += countTokens(block.content || '');
         }
     });

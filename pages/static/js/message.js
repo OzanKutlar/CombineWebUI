@@ -1,6 +1,6 @@
 import { store, getActiveConversation } from './storage.js';
 import { countTokens, updateTokenCount } from './tokens.js';
-import { setModelSourceActive, invalidateFileIndex } from './pruneManual.js';
+import { setModelSourceActive, invalidateFileIndex, setPruneState, DEFAULT_MANUAL_REASON, fileBlockKey } from './pruneManual.js';
 import { openPruneDrawer } from './pruneDrawer.js';
 import { createModelAvatar, deriveShortName } from './avatar.js';
 import { migrateLegacyThinking, escapeThinkingTags, getInlineTags } from './reasoning.js';
@@ -218,7 +218,24 @@ function createAccordion(title, iconName, subtitle, buildBody) {
     return wrap;
 }
 
-function buildFilesBody(files) {
+function toggleMessageFile(msgIndex, file) {
+    if (store.isProcessing) {
+        alert('Please stop the current generation before changing the context.');
+        return;
+    }
+    const active = getActiveConversation();
+    const msg = (active && Array.isArray(active.messages)) ? active.messages[msgIndex] : null;
+    const key = fileBlockKey(file);
+    if (!msg || !key) return;
+    const touched = setPruneState([msg], [key], !file.isPruned, DEFAULT_MANUAL_REASON);
+    if (touched > 0) {
+        saveHistory();
+        renderChat(true);
+        updateTokenCount();
+    }
+}
+
+function buildFilesBody(files, msgIndex) {
     return (bodyDiv) => {
         files.forEach(f => {
             const fItem = document.createElement('div');
@@ -233,8 +250,35 @@ function buildFilesBody(files) {
             const titleClass = f.isPruned ? 'line-through text-gb-fgDark' : 'text-gb-fgLight';
             const tokens = f.tokenCount !== undefined ? f.tokenCount : countTokens(f.content || '');
 
-            fHeader.innerHTML = `<div class="flex items-center gap-2 min-w-0">${iconHtml} <span class="${titleClass} truncate path-label"></span></div><span class="text-[10px] text-gb-fgDark shrink-0">~${tokens.toLocaleString()} tok</span>`;
-            fHeader.querySelector('.path-label').textContent = f.path;
+            const left = document.createElement('div');
+            left.className = 'flex items-center gap-2 min-w-0';
+            left.innerHTML = `${iconHtml} <span class="${titleClass} truncate path-label"></span>`;
+            left.querySelector('.path-label').textContent = f.path;
+            fHeader.appendChild(left);
+
+            const right = document.createElement('div');
+            right.className = 'flex items-center gap-2 shrink-0';
+            const tokSpan = document.createElement('span');
+            tokSpan.className = 'text-[10px] text-gb-fgDark';
+            tokSpan.textContent = `~${tokens.toLocaleString()} tok`;
+            right.appendChild(tokSpan);
+
+            if (Number.isInteger(msgIndex)) {
+                const toggleBtn = document.createElement('button');
+                toggleBtn.type = 'button';
+                toggleBtn.className = 'ctx-action-btn ' + (f.isPruned ? 'ctx-action-restore' : 'ctx-action-danger');
+                toggleBtn.innerHTML = f.isPruned
+                    ? '<i data-lucide="plus"></i><span>Add</span>'
+                    : '<i data-lucide="trash-2"></i><span>Remove</span>';
+                toggleBtn.title = f.isPruned ? 'Re-add this file to context' : 'Remove this file from context';
+                toggleBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    toggleMessageFile(msgIndex, f);
+                };
+                right.appendChild(toggleBtn);
+            }
+
+            fHeader.appendChild(right);
             fItem.appendChild(fHeader);
 
             if (f.isPartial && !f.isPruned) {
@@ -265,6 +309,23 @@ function buildSectionBody(text) {
     };
 }
 
+function buildFileGroupSubtitle(groupFiles) {
+    let totalFileTokens = 0;
+    groupFiles.forEach(f => {
+        f.tokenCount = countTokens(f.content || '');
+        totalFileTokens += f.tokenCount;
+    });
+    const prunedCount = groupFiles.filter(f => f.isPruned).length;
+    const partialCount = groupFiles.filter(f => f.isPartial && !f.isPruned).length;
+    const activeCount = groupFiles.length - prunedCount;
+    const parts = [];
+    parts.push(prunedCount > 0 ? `${activeCount}/${groupFiles.length} files` : `${groupFiles.length} file${groupFiles.length === 1 ? '' : 's'}`);
+    if (prunedCount > 0) parts.push(`${prunedCount} pruned`);
+    if (partialCount > 0) parts.push(`${partialCount} partial`);
+    parts.push(`~${totalFileTokens.toLocaleString()} tok`);
+    return parts.join(' \u00b7 ');
+}
+
 function renderStructuredUserMessage(content, parsed, index) {
     content.className = 'w-full flex flex-col gap-2';
 
@@ -278,26 +339,34 @@ function renderStructuredUserMessage(content, parsed, index) {
     content.appendChild(textDiv);
 
     if (parsed.files.length > 0) {
-        let totalFileTokens = 0;
-        parsed.files.forEach(f => {
-            f.tokenCount = countTokens(f.content || '');
-            totalFileTokens += f.tokenCount;
+        const repos = Array.isArray(parsed.repositories) ? parsed.repositories : [];
+        const looseIndices = Array.isArray(parsed.looseFileIndices) ? parsed.looseFileIndices : [];
+
+        repos.forEach(repo => {
+            const repoFiles = repo.fileIndices.map(i => parsed.files[i]).filter(Boolean);
+            const acc = createAccordion(
+                `Repo ${repo.name} added`,
+                'git-branch',
+                buildFileGroupSubtitle(repoFiles),
+                buildFilesBody(repoFiles, index)
+            );
+            // Escape-safe title text assignment
+            const titleSpan = acc.querySelector('button span');
+            if (titleSpan) titleSpan.textContent = `Repo ${repo.name} added`;
+            content.appendChild(acc);
         });
 
-        const prunedCount = parsed.files.filter(f => f.isPruned).length;
-        const partialCount = parsed.files.filter(f => f.isPartial && !f.isPruned).length;
-        const subtitleParts = [];
-        if (prunedCount > 0) subtitleParts.push(`${prunedCount} pruned`);
-        if (partialCount > 0) subtitleParts.push(`${partialCount} partial`);
-        subtitleParts.push(`~${totalFileTokens.toLocaleString()} tok`);
-        
-        const subtitle = subtitleParts.join(' \u00b7 ');
-        content.appendChild(createAccordion(
-            `${parsed.files.length} Files Provided`,
-            'folder-open',
-            subtitle,
-            buildFilesBody(parsed.files)
-        ));
+        const looseFiles = looseIndices.length > 0
+            ? looseIndices.map(i => parsed.files[i]).filter(Boolean)
+            : (repos.length === 0 ? parsed.files : []);
+        if (looseFiles.length > 0) {
+            content.appendChild(createAccordion(
+                `${looseFiles.length} Files Provided`,
+                'folder-open',
+                buildFileGroupSubtitle(looseFiles),
+                buildFilesBody(looseFiles, index)
+            ));
+        }
 
         // Sibling rather than a child of the accordion head, which is itself a
         // <button> and cannot legally nest one.
@@ -316,12 +385,16 @@ function renderStructuredUserMessage(content, parsed, index) {
 
     parsed.sections.forEach(section => {
         const approxTokens = countTokens(section.body);
-        content.appendChild(createAccordion(
+        const title = section.repository ? `${section.title} \u00b7 ${section.repository}` : section.title;
+        const acc = createAccordion(
             section.title,
             section.icon,
             `~${approxTokens.toLocaleString()} tok`,
             buildSectionBody(section.body)
-        ));
+        );
+        const titleSpan = acc.querySelector('button span');
+        if (titleSpan) titleSpan.textContent = title;
+        content.appendChild(acc);
     });
 }
 
@@ -883,7 +956,14 @@ function createExecutionCard(itemOrMsg, fallbackRaw) {
     const totalsHtml = totals.known
         ? `<span class="exec-stat-add">+${totals.added.toLocaleString()}</span> <span class="exec-stat-del">-${totals.removed.toLocaleString()}</span>`
         : '<span class="text-gb-fgDark">\u2014</span>';
-    infoDiv.innerHTML = `<div class="p-2 bg-gb-bgLight1 rounded-md border border-gb-bgLight3 shrink-0"><i data-lucide="file-diff" class="w-5 h-5 text-gb-aquaAccent"></i></div><div class="flex flex-col min-w-0"><span class="text-sm font-bold text-gb-fgLightest">Execution Payload &middot; ${fileCount} file${fileCount === 1 ? '' : 's'}</span><span class="text-xs font-mono">${totalsHtml}</span></div>`;
+    infoDiv.innerHTML = `<div class="p-2 bg-gb-bgLight1 rounded-md border border-gb-bgLight3 shrink-0"><i data-lucide="file-diff" class="w-5 h-5 text-gb-aquaAccent"></i></div><div class="flex flex-col min-w-0"><div class="flex items-center gap-2 flex-wrap"><span class="text-sm font-bold text-gb-fgLightest">Execution Payload &middot; ${fileCount} file${fileCount === 1 ? '' : 's'}</span></div><span class="text-xs font-mono">${totalsHtml}</span></div>`;
+    if (info.repository) {
+        const badge = document.createElement('span');
+        badge.className = 'prune-badge prune-badge-repo';
+        badge.textContent = info.repository;
+        badge.title = 'Target repository: ' + info.repository;
+        infoDiv.querySelector('.flex.items-center.gap-2').appendChild(badge);
+    }
 
     const rawToCopy = info.fullBlock || info.raw || fallbackRaw || (itemOrMsg && itemOrMsg.content) || '';
     const copyBtn = buildCopyPayloadButton(rawToCopy);

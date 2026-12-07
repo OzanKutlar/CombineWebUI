@@ -14,11 +14,11 @@ from src.cli.clipboard import ClipboardError
 from src.cli.editor import EditorError, edit_text, editor_name
 from src.cli.menu import MenuUnavailable, select_option
 from src.cli.profiles import ProfileError, parse_limit, parse_policy, parse_ttl
-from src.cli.staging import KIND_FILE, KIND_SECTION, Staging, is_stageable, parse_paste_text
+from src.cli.staging import KIND_FILE, KIND_REPO, KIND_SECTION, Staging, is_stageable, parse_paste_text
 from src.cli.workflow import VARIANTS, Thread, format_tokens, now_ms
 from src.history import get_conversation, sanitize_conv_id, save_conversation
 from src.prompt_parser import parse_combinecopy_prompt
-from src.prune_core import build_file_index, count_tokens, normalize_path, tokenizer_name
+from src.prune_core import build_file_index, count_tokens, normalize_path, split_repo_key, tokenizer_name
 
 MAX_SAY_LINES = 10_000
 MAX_FILE_ROWS = 300
@@ -43,8 +43,8 @@ HELP_ROWS = (
     ('edit', 'Write the next prompt in micro in this terminal; save and quit to add and copy it. With a payload staged it edits the request instead (aliases: micro, write).'),
     ('edit last', 'Reopen the last prompt in micro while it has no reply, then copy it again.'),
     ('staged', 'Show the staged payload: files, sections, request and size.'),
-    ('drop <n|sN|a-b …>', 'Leave files, or sections sN, out of the staged payload.'),
-    ('undrop <n|sN|a-b …>', 'Put dropped files or sections back.'),
+    ('drop <n|rN|sN|a-b …>', 'Leave files, repositories rN, or sections sN out of the staged payload.'),
+    ('undrop <n|rN|sN|a-b …>', 'Put dropped files, repositories rN, or sections sN back.'),
     ('send', 'Add the staged payload as the next prompt and copy it.'),
     ('discard', 'Throw the staged payload away.'),
     ('copy [new|full]', 'Copy the conversation. new (the default) is what the web chat has not seen; full starts a fresh web chat with every prune applied.'),
@@ -328,23 +328,47 @@ def _staged_state(removed, already_pruned=False):
 
 def _print_staged(ctx):
     staging = ctx.staging
+    for r_num, repo in enumerate(staging.repositories, start=1):
+        indices = repo.get('fileIndices') or []
+        kept = sum(1 for idx in indices if idx not in staging.removed_files)
+        tok = sum(count_tokens(staging.files[idx]['content']) for idx in indices if idx not in staging.removed_files)
+        r_name = escape(repo['name'])
+        if kept == len(indices):
+            con.ok(f'Repo [bold green]{r_name}[/bold green] added ({kept} files, ≈{format_tokens(tok)} tokens) [dim]\[r{r_num}][/dim]')
+        elif kept > 0:
+            con.info(f'Repo [bold cyan]{r_name}[/bold cyan] added ({kept}/{len(indices)} kept, ≈{format_tokens(tok)} tokens) [dim]\[r{r_num}][/dim]')
+        else:
+            con.warn(f'Repo [bold yellow]{r_name}[/bold yellow] (all {len(indices)} files dropped) [dim]\[r{r_num}][/dim]')
+
     table = Table(title='Staged Payload', border_style='cyan')
     table.add_column('#', justify='right', style='cyan')
+    if staging.repositories:
+        table.add_column('Repo', style='blue')
     table.add_column('Item')
     table.add_column('Tokens', justify='right')
     table.add_column('State')
     for number, block in enumerate(staging.files, start=1):
         state = _staged_state((number - 1) in staging.removed_files, block['isPruned'])
-        table.add_row(str(number), escape(block['path']), format_tokens(count_tokens(block['content'])), state)
+        tok = format_tokens(count_tokens(block['content']))
+        if staging.repositories:
+            table.add_row(str(number), escape(block.get('repository') or ''), escape(block['path']), tok, state)
+        else:
+            table.add_row(str(number), escape(block['path']), tok, state)
     for number, section in enumerate(staging.sections, start=1):
         state = _staged_state((number - 1) in staging.removed_sections)
-        table.add_row(f's{number}', escape(section['title']), format_tokens(count_tokens(section['body'])), state)
+        sec_repo = section.get('repository') or ''
+        sec_title = f"{section['title']} · {sec_repo}" if sec_repo else section['title']
+        tok = format_tokens(count_tokens(section['body']))
+        if staging.repositories:
+            table.add_row(f's{number}', escape(sec_repo), escape(sec_title), tok, state)
+        else:
+            table.add_row(f's{number}', escape(sec_title), tok, state)
     con.show(table)
     request = staging.request_text.strip()
     shown = request[:REQUEST_PREVIEW_CHARS] + ('…' if len(request) > REQUEST_PREVIEW_CHARS else '')
     con.panel(escape(shown) if shown else '[dim](no request)[/dim]', title='Request', style='cyan')
     size = format_tokens(count_tokens(staging.compose()))
-    con.info(f'Sends ≈{size} tokens. [bold cyan]drop[/bold cyan] or [bold cyan]undrop[/bold cyan] items, '
+    con.info(f'Sends ≈{size} tokens. [bold cyan]drop[/bold cyan] or [bold cyan]undrop[/bold cyan] items (n, rN, sN), '
              '[bold cyan]edit[/bold cyan] the request, then [bold cyan]send[/bold cyan] '
              '([bold cyan]discard[/bold cyan] cancels).')
 
@@ -361,9 +385,13 @@ def _staged_targets(staging, args):
     targets, bad = [], []
     for raw in args:
         token = raw.lower()
-        kind = KIND_SECTION if token.startswith('s') else KIND_FILE
-        bounds = _number_range(token[1:] if kind == KIND_SECTION else token)
-        count = len(staging.sections if kind == KIND_SECTION else staging.files)
+        if token.startswith('s'):
+            kind, raw_num, count = KIND_SECTION, token[1:], len(staging.sections)
+        elif token.startswith('r'):
+            kind, raw_num, count = KIND_REPO, token[1:], len(staging.repositories)
+        else:
+            kind, raw_num, count = KIND_FILE, token, len(staging.files)
+        bounds = _number_range(raw_num)
         if bounds is None or not 1 <= bounds[0] <= bounds[1] <= count:
             bad.append(raw)
             continue
@@ -402,6 +430,10 @@ def cmd_paste(ctx, args):
         return
     parsed = parse_paste_text(text)
     if is_stageable(parsed):
+        if ctx.staging is not None and ctx.staging.append(text, parsed):
+            con.dim('Merged pasted context into the staged payload.')
+            _print_staged(ctx)
+            return
         if ctx.staging is not None:
             con.dim('Replaced the previously staged payload.')
         ctx.staging = Staging(text, parsed)
@@ -607,6 +639,10 @@ def _message_preview(msg):
     if not parsed['isStructured']:
         return _preview(content)
     request = _preview(parsed.get('userRequest') or '(no request)', PREVIEW_CHARS - 12)
+    repos = parsed.get('repositories') or []
+    if repos:
+        names = ', '.join(r['name'] for r in repos)
+        return f'{request} [Repo: {names}]'
     files = len(parsed['files'])
     return f'{request} [{files} files]' if files else request
 
@@ -683,9 +719,11 @@ def cmd_files(ctx, args):
     query = ' '.join(args).strip().lower()
     held = thread.chat_info(ctx.clock())['held']
     held_keys = {key for keys in held.values() for key in keys}
+    has_repos = any(row.get('repository') for row in rows)
     table = Table(title='Files', border_style='blue')
-    for column, justify in (('#', 'right'), ('File', 'left'), ('Tokens', 'right'), ('In', 'left'),
-                            ('State', 'left'), ('Reason', 'left')):
+    columns = [('#', 'right')] + ([('Repo', 'left')] if has_repos else []) + [
+        ('File', 'left'), ('Tokens', 'right'), ('In', 'left'), ('State', 'left'), ('Reason', 'left')]
+    for column, justify in columns:
         table.add_column(column, justify=justify)
     shown = 0
     for number, row in enumerate(rows, start=1):
@@ -695,8 +733,12 @@ def cmd_files(ctx, args):
             break
         shown += 1
         labels = ', '.join(row['labels'])
-        table.add_row(str(number), escape(row['path']), format_tokens(row['tokens']), labels,
-                      _row_state(row, held_keys), escape(row['reason']))
+        cells = [str(number)]
+        if has_repos:
+            cells.append(escape(row.get('repository') or ''))
+        cells.extend([escape(row['path']), format_tokens(row['tokens']), labels,
+                      _row_state(row, held_keys), escape(row['reason'])])
+        table.add_row(*cells)
     con.show(table)
     total = format_tokens(sum(row['tokens'] for row in rows))
     saved = format_tokens(sum(row['prunedTokens'] for row in rows))
@@ -717,7 +759,10 @@ def _resolve_files(ctx, refs):
                 unknown.append(ref)
             continue
         target = normalize_path(ref)
-        matches = [row['key'] for row in rows if row['key'] == target or row['key'].endswith('/' + target)]
+        matches = [row['key'] for row in rows
+                   if row['key'] == target
+                   or split_repo_key(row['key'])[1] == target
+                   or split_repo_key(row['key'])[1].endswith('/' + target)]
         if matches:
             keys.extend(matches)
         else:

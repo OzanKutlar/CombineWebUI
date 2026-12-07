@@ -28,6 +28,21 @@ export function normalizePath(path) {
     return path.trim().replace(/\\/g, '/');
 }
 
+export function fileBlockKey(block) {
+    if (!block || typeof block !== 'object') return '';
+    const path = normalizePath(block.path);
+    if (!path) return '';
+    const repo = (typeof block.repository === 'string') ? block.repository.trim() : '';
+    return repo ? (repo + '::' + path) : path;
+}
+
+export function splitRepoKey(key) {
+    if (typeof key !== 'string') return { repo: '', path: '' };
+    const sep = key.indexOf('::');
+    if (sep === -1) return { repo: '', path: key };
+    return { repo: key.slice(0, sep), path: key.slice(sep + 2) };
+}
+
 /**
  * Reasons are user input that gets embedded directly into the payload text,
  * so anything that could terminate a code fence or split a line is stripped.
@@ -72,18 +87,45 @@ export function collectPrunedPaths(text) {
 
     scanFileBlocksForText(text).forEach(block => {
         if (!block || !block.isPruned) return;
-        const key = normalizePath(block.path);
+        const key = fileBlockKey(block);
         if (key) map.set(key, block.prunedReason || '');
     });
     return map;
 }
 
-function resolveTarget(blockPath, targets) {
+function resolveTarget(block, targets) {
+    const fullKey = fileBlockKey(block);
+    if (fullKey && targets.has(fullKey)) return targets.get(fullKey);
+
+    const blockRepo = (block && typeof block.repository === 'string') ? block.repository.trim() : '';
+    const blockPath = normalizePath(block && block.path);
+
+    if (blockRepo) {
+        let repoMatch = null;
+        targets.forEach((reason, target) => {
+            if (repoMatch !== null) return;
+            const parts = splitRepoKey(target);
+            if (parts.repo && parts.repo.toLowerCase() === blockRepo.toLowerCase() && parts.path === blockPath) {
+                repoMatch = reason;
+            }
+        });
+        if (repoMatch !== null) return repoMatch;
+    }
+
     if (targets.has(blockPath)) return targets.get(blockPath);
 
+    const repoLower = blockRepo.toLowerCase();
     let found = null;
     targets.forEach((reason, target) => {
         if (found !== null) return;
+        if (target.indexOf('::') !== -1) return;
+        if (repoLower && target.toLowerCase().startsWith(repoLower + '/')) {
+            const stripped = target.slice(repoLower.length + 1);
+            if (stripped === blockPath) {
+                found = reason;
+                return;
+            }
+        }
         if (blockPath.endsWith('/' + target)) found = reason;
     });
     return found;
@@ -121,7 +163,7 @@ export function pruneFilesFromContent(content, pruneFiles) {
         const block = blocks[i];
         if (!block || block.isPruned) continue;
 
-        const reason = resolveTarget(normalizePath(block.path), targets);
+        const reason = resolveTarget(block, targets);
         if (reason === null) continue;
 
         const headerMatch = HEADER_RE.exec(content.slice(block.start, block.end));
@@ -462,8 +504,9 @@ export function buildFileIndex(messages) {
         const label = 'U' + userCount;
 
         blocks.forEach(block => {
-            const key = normalizePath(block.path);
+            const key = fileBlockKey(block);
             if (!key) return;
+            const normPath = normalizePath(block.path);
 
             let row = rows.get(key);
             if (!row) {
@@ -471,7 +514,8 @@ export function buildFileIndex(messages) {
                 row = {
                     key,
                     path: block.path,
-                    ext: extensionOf(key),
+                    repository: block.repository || '',
+                    ext: extensionOf(normPath),
                     tokens: 0,
                     prunedTokens: 0,
                     count: 0,
@@ -554,8 +598,9 @@ export function setPruneState(messages, keys, shouldPrune, reason) {
         if (!baseline || baseline.indexOf('FILE: ') === -1) continue;
 
         const available = new Set();
-        scanFileBlocksForText(baseline).forEach(b => {
-            const k = normalizePath(b.path);
+        const blocks = scanFileBlocksForText(baseline);
+        blocks.forEach(b => {
+            const k = fileBlockKey(b);
             if (k) available.add(k);
         });
         if (available.size === 0) continue;
@@ -567,11 +612,24 @@ export function setPruneState(messages, keys, shouldPrune, reason) {
 
         let changed = false;
         wanted.forEach(key => {
-            if (!available.has(key)) return;
-            const did = shouldPrune
-                ? markManualPrune(msg, key, cleanReason)
-                : markRestore(msg, key, modelActive);
-            if (did) changed = true;
+            if (available.has(key)) {
+                const did = shouldPrune
+                    ? markManualPrune(msg, key, cleanReason)
+                    : markRestore(msg, key, modelActive);
+                if (did) changed = true;
+                return;
+            }
+            if (key.indexOf('::') === -1) {
+                blocks.forEach(b => {
+                    if (normalizePath(b.path) !== key) return;
+                    const fullKey = fileBlockKey(b);
+                    if (!fullKey) return;
+                    const did = shouldPrune
+                        ? markManualPrune(msg, fullKey, cleanReason)
+                        : markRestore(msg, fullKey, modelActive);
+                    if (did) changed = true;
+                });
+            }
         });
 
         if (!changed) continue;

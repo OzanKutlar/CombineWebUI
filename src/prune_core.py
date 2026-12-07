@@ -87,6 +87,23 @@ def normalize_path(path):
     return path.strip().replace('\\', '/')
 
 
+def file_block_key(block):
+    if not isinstance(block, dict):
+        return ''
+    path = normalize_path(block.get('path'))
+    if not path:
+        return ''
+    repo = (block.get('repository') or '').strip() if isinstance(block.get('repository'), str) else ''
+    return f'{repo}::{path}' if repo else path
+
+
+def split_repo_key(key):
+    if not isinstance(key, str) or '::' not in key:
+        return '', key if isinstance(key, str) else ''
+    repo, path = key.split('::', 1)
+    return repo, path
+
+
 def sanitize_reason(reason):
     """Reasons are embedded in the payload, so anything that could end a fence or split a line goes."""
     raw = reason if isinstance(reason, str) else ''
@@ -117,13 +134,13 @@ def read_baseline(msg):
 
 
 def collect_pruned_paths(text):
-    """{normalized path: reason} for every block already carrying the pruned marker."""
+    """{file key: reason} for every block already carrying the pruned marker."""
     found = {}
     if not isinstance(text, str) or not text:
         return found
     for block in scan_file_blocks_for_text(text):
         if block['isPruned']:
-            key = normalize_path(block['path'])
+            key = file_block_key(block)
             if key:
                 found[key] = block['prunedReason'] or ''
     return found
@@ -133,10 +150,27 @@ def collect_pruned_paths(text):
 # Rewriting content
 # ---------------------------------------------------------------------------
 
-def _resolve_target(block_path, targets):
+def _resolve_target(block, targets):
+    full_key = file_block_key(block)
+    if full_key in targets:
+        return targets[full_key]
+    block_repo = (block.get('repository') or '').strip() if isinstance(block.get('repository'), str) else ''
+    block_path = normalize_path(block.get('path'))
+    if block_repo:
+        repo_lower = block_repo.lower()
+        for target, reason in targets.items():
+            t_repo, t_path = split_repo_key(target)
+            if t_repo and t_repo.lower() == repo_lower and t_path == block_path:
+                return reason
     if block_path in targets:
         return targets[block_path]
+    repo_prefix = f'{block_repo.lower()}/' if block_repo else ''
     for target, reason in targets.items():
+        if '::' in target:
+            continue
+        if repo_prefix and target.lower().startswith(repo_prefix):
+            if target[len(repo_prefix):] == block_path:
+                return reason
         if block_path.endswith('/' + target):
             return reason
     return None
@@ -166,7 +200,7 @@ def prune_files_from_content(content, prune_files):
     for block in reversed(scan_file_blocks_for_text(content)):
         if block['isPruned']:
             continue
-        reason = _resolve_target(normalize_path(block['path']), targets)
+        reason = _resolve_target(block, targets)
         if reason is None:
             continue
         header = _HEADER_RE.match(content, block['start'], block['end'])
@@ -389,8 +423,12 @@ def rebuild_message_content(msg):
 # Manual pruning (the drawer)
 # ---------------------------------------------------------------------------
 
+def _available_blocks(baseline):
+    return scan_file_blocks_for_text(baseline)
+
+
 def _available_paths(baseline):
-    return {normalize_path(block['path']) for block in scan_file_blocks_for_text(baseline)} - {''}
+    return {file_block_key(block) for block in _available_blocks(baseline)} - {''}
 
 
 def _apply_key(msg, key, should_prune, reason, model_active):
@@ -441,14 +479,23 @@ def set_prune_state(messages, keys, should_prune, reason=''):
         baseline = get_baseline(msg)
         if 'FILE: ' not in baseline:
             continue
-        available = _available_paths(baseline)
+        blocks = _available_blocks(baseline)
+        available = {file_block_key(block) for block in blocks} - {''}
         if not available:
             continue
         migrate_model_prunes(msg)
         model_active = _active_model_prunes(msg)
         changed = False
-        for key in sorted(wanted & available):
-            changed = _apply_key(msg, key, should_prune, clean_reason, model_active) or changed
+        for key in sorted(wanted):
+            if key in available:
+                changed = _apply_key(msg, key, should_prune, clean_reason, model_active) or changed
+                continue
+            if '::' not in key:
+                for block in blocks:
+                    if normalize_path(block['path']) == key:
+                        full_key = file_block_key(block)
+                        if full_key:
+                            changed = _apply_key(msg, full_key, should_prune, clean_reason, model_active) or changed
         if not changed:
             continue
         _drop_empty(msg, 'manualPrunedPaths')
@@ -496,10 +543,10 @@ def _extension(key):
     return name[dot + 1:].lower() if dot > 0 else ''
 
 
-def _new_row(key, path, index):
-    return {'key': key, 'path': path, 'ext': _extension(key), 'tokens': 0, 'prunedTokens': 0,
-            'count': 0, 'prunedCount': 0, 'manualCount': 0, 'partialCount': 0, 'reason': '',
-            'firstIndex': index, 'labels': [], 'occurrences': []}
+def _new_row(key, path, repository, index):
+    return {'key': key, 'path': path, 'repository': repository, 'ext': _extension(normalize_path(path)),
+            'tokens': 0, 'prunedTokens': 0, 'count': 0, 'prunedCount': 0, 'manualCount': 0,
+            'partialCount': 0, 'reason': '', 'firstIndex': index, 'labels': [], 'occurrences': []}
 
 
 def _add_occurrence(row, block, index, label, is_pruned, is_manual, reason):
@@ -542,14 +589,14 @@ def build_file_index(messages):
         manual = msg.get('manualPrunedPaths') if isinstance(msg.get('manualPrunedPaths'), dict) else {}
         label = f'U{user_count}'
         for block in scan_file_blocks_for_text(baseline):
-            key = normalize_path(block['path'])
+            key = file_block_key(block)
             if not key:
                 continue
             row = rows.get(key)
             if row is None:
                 if len(rows) >= MAX_INDEX_ROWS:
                     continue
-                row = _new_row(key, block['path'], index)
+                row = _new_row(key, block['path'], block.get('repository') or '', index)
                 rows[key] = row
             _add_occurrence(row, block, index, label, key in pruned_now, key in manual, pruned_now.get(key, ''))
     result = list(rows.values())
@@ -731,9 +778,15 @@ def _path_token_map(messages, limit):
         if 'FILE: ' not in baseline:
             continue
         for block in scan_file_blocks_for_text(baseline):
-            key = normalize_path(block['path'])
-            if key and not block['isPruned']:
-                tokens[key] = tokens.get(key, 0) + count_tokens(block['content'])
+            if block['isPruned']:
+                continue
+            size = count_tokens(block['content'])
+            full_key = file_block_key(block)
+            bare = normalize_path(block['path'])
+            if full_key:
+                tokens[full_key] = tokens.get(full_key, 0) + size
+            if bare and bare != full_key:
+                tokens[bare] = tokens.get(bare, 0) + size
     return tokens
 
 

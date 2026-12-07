@@ -69,6 +69,13 @@ function normalizeFilePath(path) {
     return typeof path === 'string' ? path.trim().replace(/\\/g, '/') : '';
 }
 
+function fileKey(file) {
+    const path = normalizeFilePath(file && file.path);
+    if (!path) return '';
+    const repo = (file && typeof file.repository === 'string') ? file.repository.trim() : '';
+    return repo ? (repo + '::' + path) : path;
+}
+
 function extractFileBlockText(raw, file) {
     if (file && isValidRange(raw, file.start, file.end)) {
         const slice = raw.slice(file.start, file.end).trimEnd();
@@ -86,7 +93,7 @@ function deduplicateIncomingFiles(files) {
     const indexByKey = new Map();
     files.forEach(file => {
         if (!file || typeof file !== 'object') return;
-        const key = normalizeFilePath(file.path);
+        const key = fileKey(file);
         if (!key) {
             list.push(file);
             return;
@@ -114,44 +121,101 @@ function findFileInsertTarget(raw, parsed) {
         return { offset: headerMatch.index + headerMatch[0].length, needsHeader: false };
     }
     const sections = Array.isArray(parsed.sections) ? parsed.sections : [];
+    const afterAst = sections.filter(s => s.id && s.id.indexOf('ast_map_') === 0);
+    if (afterAst.length > 0) {
+        const lastAst = afterAst[afterAst.length - 1];
+        if (Number.isInteger(lastAst.end)) return { offset: lastAst.end, needsHeader: true };
+    }
     if (sections.length > 0 && Number.isInteger(sections[0].start)) {
         return { offset: sections[0].start, needsHeader: true };
     }
     return { offset: raw.length, needsHeader: true };
 }
 
+function findAstInsertOffset(raw, parsed) {
+    const sections = Array.isArray(parsed.sections) ? parsed.sections : [];
+    const astSections = sections.filter(s => s.id && s.id.indexOf('ast_map_') === 0);
+    if (astSections.length > 0) {
+        const last = astSections[astSections.length - 1];
+        if (Number.isInteger(last.end)) return last.end;
+    }
+    const headerMatch = FILE_CONTEXT_HEADER_RE.exec(raw);
+    if (headerMatch) return headerMatch.index;
+    const files = Array.isArray(parsed.files) ? parsed.files : [];
+    if (files.length > 0) return files[0].start;
+    return raw.length;
+}
+
+function addInsertEdit(editsByOffset, offset, text) {
+    if (!text) return;
+    editsByOffset.set(offset, (editsByOffset.get(offset) || '') + text);
+}
+
 /**
- * Merges files from a newly pasted payload into the currently staged payload.
- * Matching paths are updated in place; new paths are appended to the files
- * section. Returns false when no staged payload or no incoming files exist.
+ * Merges files and repo AST maps from a newly pasted payload into the
+ * currently staged payload. Matching (repo, path) entries are updated in
+ * place; new files for an existing repo stay grouped under its REPOSITORY:
+ * header; new repos get their own REPOSITORY: <name> header.
  */
 export function appendFilesToStaged(raw, parsed) {
     if (!staged || typeof raw !== 'string' || !raw) return false;
     if (!parsed || parsed.isStructured !== true) return false;
     const incomingFiles = Array.isArray(parsed.files) ? parsed.files : [];
-    if (incomingFiles.length === 0) return false;
+    const incomingSections = Array.isArray(parsed.sections) ? parsed.sections : [];
+
+    const existingAstRepos = new Set();
+    (staged.parsed.sections || []).forEach(sec => {
+        if (sec && sec.id && sec.id.indexOf('ast_map_') === 0) {
+            existingAstRepos.add((sec.repository || '').trim());
+        }
+    });
+    const newAstMaps = incomingSections.filter(sec => {
+        if (!sec || !sec.id || sec.id.indexOf('ast_map_') !== 0) return false;
+        const repo = (sec.repository || '').trim();
+        if (!repo || existingAstRepos.has(repo)) return false;
+        existingAstRepos.add(repo);
+        return true;
+    });
+
+    if (incomingFiles.length === 0 && newAstMaps.length === 0) return false;
 
     const existingFiles = Array.isArray(staged.parsed.files) ? staged.parsed.files : [];
     const existingByKey = new Map();
+    const lastIndexByRepo = new Map();
     existingFiles.forEach((file, idx) => {
-        const key = normalizeFilePath(file && file.path);
+        const key = fileKey(file);
         if (key) existingByKey.set(key, idx);
+        const repo = (file && typeof file.repository === 'string') ? file.repository.trim() : '';
+        lastIndexByRepo.set(repo, idx);
     });
 
-    const removedPaths = new Set();
+    const removedKeys = new Set();
     staged.removedFiles.forEach(idx => {
-        const file = existingFiles[idx];
-        const key = normalizeFilePath(file && file.path);
-        if (key) removedPaths.add(key);
+        const key = fileKey(existingFiles[idx]);
+        if (key) removedKeys.add(key);
+    });
+
+    const removedSectionKeys = new Set();
+    staged.removedSections.forEach(idx => {
+        const sec = staged.parsed.sections[idx];
+        if (sec) removedSectionKeys.add((sec.title || '') + '::' + (sec.repository || ''));
     });
 
     const edits = [];
-    const appendedBlocks = [];
+    const insertsByOffset = new Map();
+    const newRepoGroups = new Map();
     let replacedLastFile = false;
 
+    if (newAstMaps.length > 0) {
+        const astOffset = findAstInsertOffset(staged.raw, staged.parsed);
+        const lead = (astOffset > 0 && staged.raw[astOffset - 1] !== '\n') ? '\n' : '';
+        const text = newAstMaps.map(sec => '--- DIRECTORY AST MAP ---\n' + sec.body + '\n\n').join('');
+        addInsertEdit(insertsByOffset, astOffset, lead + text);
+    }
+
     deduplicateIncomingFiles(incomingFiles).forEach(incFile => {
-        const key = normalizeFilePath(incFile.path);
-        if (key) removedPaths.delete(key);
+        const key = fileKey(incFile);
+        if (key) removedKeys.delete(key);
 
         if (key && existingByKey.has(key)) {
             const existingIdx = existingByKey.get(key);
@@ -167,19 +231,48 @@ export function appendFilesToStaged(raw, parsed) {
                 return;
             }
         }
-        appendedBlocks.push(extractFileBlockText(raw, incFile));
+
+        const repo = (incFile && typeof incFile.repository === 'string') ? incFile.repository.trim() : '';
+        const blockText = extractFileBlockText(raw, incFile);
+        if (lastIndexByRepo.has(repo)) {
+            const targetIdx = lastIndexByRepo.get(repo);
+            const targetFile = existingFiles[targetIdx];
+            if (targetIdx === existingFiles.length - 1) replacedLastFile = true;
+            const off = targetFile.end;
+            const lead = (off > 0 && staged.raw[off - 1] !== '\n') ? '\n' : '';
+            addInsertEdit(insertsByOffset, off, (insertsByOffset.has(off) ? '' : lead) + blockText);
+        } else {
+            if (!newRepoGroups.has(repo)) newRepoGroups.set(repo, []);
+            newRepoGroups.get(repo).push(blockText);
+        }
     });
 
-    if (appendedBlocks.length > 0) {
+    if (newRepoGroups.size > 0) {
         const target = findFileInsertTarget(staged.raw, staged.parsed);
-        const lead = (!replacedLastFile && target.offset > 0 && staged.raw[target.offset - 1] !== '\n') ? '\n' : '';
-        const header = target.needsHeader ? '--- FILE CONTEXT ---\n' : '';
-        edits.push({
-            start: target.offset,
-            end: target.offset,
-            text: lead + header + appendedBlocks.join('')
+        const lastExistingRepo = existingFiles.length > 0
+            ? ((existingFiles[existingFiles.length - 1].repository || '').trim())
+            : '';
+        let chunk = '';
+        if (target.needsHeader && !insertsByOffset.has(target.offset)) {
+            chunk += '--- FILE CONTEXT ---\n';
+        }
+        let firstGroup = true;
+        newRepoGroups.forEach((blocks, repo) => {
+            if (repo) {
+                chunk += 'REPOSITORY: ' + repo + '\n\n' + blocks.join('');
+            } else {
+                const needsReset = !target.needsHeader && firstGroup && Boolean(lastExistingRepo);
+                chunk += (needsReset ? '--- FILE CONTEXT ---\n' : '') + blocks.join('');
+            }
+            firstGroup = false;
         });
+        const lead = (!replacedLastFile && target.offset > 0 && staged.raw[target.offset - 1] !== '\n' && !insertsByOffset.has(target.offset)) ? '\n' : '';
+        addInsertEdit(insertsByOffset, target.offset, lead + chunk);
     }
+
+    insertsByOffset.forEach((text, offset) => {
+        edits.push({ start: offset, end: offset, text });
+    });
 
     const nextRaw = edits.length > 0 ? applyEdits(staged.raw, edits) : staged.raw;
     if (nextRaw.length > MAX_PASTE_CHARS) return false;
@@ -188,13 +281,14 @@ export function appendFilesToStaged(raw, parsed) {
 
     const nextRemovedFiles = new Set();
     nextParsed.files.forEach((file, idx) => {
-        const key = normalizeFilePath(file && file.path);
-        if (key && removedPaths.has(key)) nextRemovedFiles.add(idx);
+        const key = fileKey(file);
+        if (key && removedKeys.has(key)) nextRemovedFiles.add(idx);
     });
 
     const nextRemovedSections = new Set();
-    staged.removedSections.forEach(idx => {
-        if (idx >= 0 && idx < nextParsed.sections.length) nextRemovedSections.add(idx);
+    nextParsed.sections.forEach((sec, idx) => {
+        const sk = (sec.title || '') + '::' + (sec.repository || '');
+        if (removedSectionKeys.has(sk)) nextRemovedSections.add(idx);
     });
 
     staged = {
@@ -249,6 +343,33 @@ export function isSectionRemoved(index) {
     return Boolean(staged) && staged.removedSections.has(index);
 }
 
+/** Removes or restores every file belonging to `repoName`. Returns true if changed. */
+export function setRepoRemoved(repoName, removed) {
+    if (!staged || typeof repoName !== 'string' || !repoName) return false;
+    const files = staged.parsed.files || [];
+    let changed = false;
+    files.forEach((file, idx) => {
+        if ((file.repository || '') !== repoName) return;
+        const wasRemoved = staged.removedFiles.has(idx);
+        if (removed && !wasRemoved) {
+            staged.removedFiles.add(idx);
+            changed = true;
+        } else if (!removed && wasRemoved) {
+            staged.removedFiles.delete(idx);
+            changed = true;
+        }
+    });
+    if (changed) notify();
+    return changed;
+}
+
+export function isRepoFullyRemoved(repoName) {
+    if (!staged || typeof repoName !== 'string' || !repoName) return false;
+    const repo = (staged.parsed.repositories || []).find(r => r.name === repoName);
+    if (!repo || repo.fileIndices.length === 0) return false;
+    return repo.fileIndices.every(idx => staged.removedFiles.has(idx));
+}
+
 function isValidRange(raw, start, end) {
     return Number.isInteger(start) && Number.isInteger(end)
         && start >= 0 && end >= start && end <= raw.length;
@@ -300,12 +421,34 @@ function applyEdits(raw, edits) {
  * The text that will actually be sent, given what the prompt box holds.
  * Without a staged payload that is simply the prompt box text.
  */
+function orphanRepoMarkerEdits(raw, parsed, removedFiles) {
+    const markers = Array.isArray(parsed.repoMarkers) ? parsed.repoMarkers : [];
+    if (markers.length === 0) return [];
+
+    const activeRepos = new Set();
+    (parsed.files || []).forEach((file, idx) => {
+        if (removedFiles.has(idx)) return;
+        const repo = (file && typeof file.repository === 'string') ? file.repository.trim() : '';
+        if (repo) activeRepos.add(repo);
+    });
+
+    const edits = [];
+    markers.forEach(marker => {
+        if (!marker || activeRepos.has(marker.name)) return;
+        if (isValidRange(raw, marker.start, marker.end)) {
+            edits.push({ start: marker.start, end: marker.end, text: '' });
+        }
+    });
+    return edits;
+}
+
 export function composePrompt(requestText) {
     const text = typeof requestText === 'string' ? requestText : '';
     if (!staged) return text;
 
     const { raw, parsed } = staged;
     const edits = removalEdits(raw, parsed.files, staged.removedFiles)
+        .concat(orphanRepoMarkerEdits(raw, parsed, staged.removedFiles))
         .concat(removalEdits(raw, parsed.sections, staged.removedSections));
 
     const request = text.trim();

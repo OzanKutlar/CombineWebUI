@@ -9,7 +9,7 @@ from src.cli.staging import Staging, parse_paste_text
 from src.cli.workflow import Thread
 from src.prompt_parser import PRUNED_PREFIX
 from src.prune_cache import build_outgoing_messages
-from src.prune_core import count_tokens, desired_prune_paths, rebuild_message_content, set_prune_state
+from src.prune_core import build_file_index, count_tokens, desired_prune_paths, rebuild_message_content, set_prune_state
 
 ROOT = Path(__file__).resolve().parent.parent
 T0 = 1_700_000_000_000
@@ -167,6 +167,33 @@ class StagingTests(unittest.TestCase):
         self.assertIn('FILE: b.py', out)
         self.assertIn('Changed', out)
         self.assertNotIn('Fix it', out)
+
+    def test_multi_repo_append_remove_and_orphan_cleanup(self): 
+        repo_a = '--- FILE CONTEXT ---\nREPOSITORY: RepoA\n\n' + file_block('README.md', 'A') + '--- USER REQUEST ---\nCheck\n'
+        repo_b = '--- FILE CONTEXT ---\nREPOSITORY: RepoB\n\n' + file_block('README.md', 'B') + file_block('b.py', 'z = 3')
+        staging = Staging(repo_a, parse_paste_text(repo_a))
+        self.assertTrue(staging.append(repo_b, parse_paste_text(repo_b)))
+        self.assertEqual([r['name'] for r in staging.repositories], ['RepoA', 'RepoB'])
+        self.assertEqual(len(staging.files), 3)
+        # Remove all of RepoA -> REPOSITORY: RepoA header is also stripped, RepoB's README.md stays.
+        self.assertTrue(staging.set_removed('repo', 0, True))
+        out = staging.compose()
+        self.assertNotIn('REPOSITORY: RepoA', out)
+        self.assertIn('REPOSITORY: RepoB', out)
+        self.assertIn('B', out)
+        # Re-add RepoA.
+        self.assertTrue(staging.set_removed('repo', 0, False))
+        self.assertIn('REPOSITORY: RepoA', staging.compose())
+
+    def test_duplicate_paths_across_repos_prune_independently(self):
+        msg_text = ('--- FILE CONTEXT ---\nREPOSITORY: RepoA\n\n' + file_block('README.md', 'alpha')
+                    + 'REPOSITORY: RepoB\n\n' + file_block('README.md', 'beta'))
+        messages = [{'role': 'user', 'content': msg_text}]
+        rows = build_file_index(messages)
+        self.assertEqual([row['key'] for row in rows], ['RepoA::README.md', 'RepoB::README.md'])
+        set_prune_state(messages, ['RepoA::README.md'], True, 'drop A only')
+        self.assertNotIn('alpha', messages[0]['content'])
+        self.assertIn('beta', messages[0]['content'])
 
 
 class CachePortTests(unittest.TestCase):

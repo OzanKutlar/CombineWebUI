@@ -183,6 +183,9 @@ function createRow(row) {
     const meta = document.createElement('div');
     meta.className = 'prune-row-meta';
 
+    if (row.repository) {
+        meta.appendChild(badge(row.repository, 'prune-badge-repo', 'Repository: ' + row.repository));
+    }
     meta.appendChild(badge('~' + row.tokens.toLocaleString() + ' tok', 'prune-badge-tokens'));
     if (row.ext) meta.appendChild(badge('.' + row.ext, 'prune-badge-ext'));
     if (row.count > 1) {

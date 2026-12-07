@@ -49,6 +49,42 @@ class PromptParserTests(unittest.TestCase):
     def test_plain_text_is_not_structured(self):
         self.assertFalse(parse_combinecopy_prompt('just a question')['isStructured'])
 
+    def test_plain_repository_line_without_files_or_headers_is_not_structured(self):
+        self.assertFalse(parse_combinecopy_prompt('REPOSITORY: CombineWebUI')['isStructured'])
+
+    def test_single_and_multiple_repositories_are_grouped(self):
+        raw = (
+            '--- DIRECTORY AST MAP ---\nREPOSITORY: RepoA\n\n├── a.py\n'
+            '--- FILE CONTEXT ---\nREPOSITORY: RepoA\n\n' + file_block('a.py', 'a = 1')
+            + 'REPOSITORY: RepoB\n\n' + file_block('a.py', 'b = 2') + file_block('c.py', 'c = 3')
+            + '--- USER REQUEST ---\nCompare both\n'
+        )
+        parsed = parse_combinecopy_prompt(raw)
+        self.assertTrue(parsed['isStructured'])
+        self.assertEqual([r['name'] for r in parsed['repositories']], ['RepoA', 'RepoB'])
+        self.assertEqual(parsed['repositories'][0]['fileIndices'], [0])
+        self.assertEqual(parsed['repositories'][1]['fileIndices'], [1, 2])
+        self.assertEqual(parsed['looseFileIndices'], [])
+        self.assertEqual([f['repository'] for f in parsed['files']], ['RepoA', 'RepoB', 'RepoB'])
+        self.assertEqual(parsed['sections'][0]['repository'], 'RepoA')
+        self.assertEqual(parsed['userRequest'], 'Compare both')
+
+    def test_bare_repo_preamble_excludes_repository_line_from_user_request(self):
+        raw = 'REPOSITORY: CombineWebUI\n\n' + file_block('main.py', 'print(1)')
+        parsed = parse_combinecopy_prompt(raw)
+        self.assertTrue(parsed['isStructured'])
+        self.assertIsNone(parsed['userRequest'])
+        self.assertEqual(parsed['files'][0]['repository'], 'CombineWebUI')
+        self.assertEqual(parsed['repositories'][0]['name'], 'CombineWebUI')
+
+    def test_repository_line_inside_file_body_does_not_split_block(self):
+        raw = ('REPOSITORY: RepoA\n\n' + file_block('doc.md', '```\nREPOSITORY: FakeRepo\n```')
+               + 'REPOSITORY: RepoB\n\n' + file_block('b.py', 'y = 2'))
+        parsed = parse_combinecopy_prompt(raw)
+        self.assertEqual(len(parsed['files']), 2)
+        self.assertIn('REPOSITORY: FakeRepo', parsed['files'][0]['content'])
+        self.assertEqual([f['repository'] for f in parsed['files']], ['RepoA', 'RepoB'])
+
 
 if __name__ == '__main__':
     unittest.main()

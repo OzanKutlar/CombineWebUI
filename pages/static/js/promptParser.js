@@ -26,6 +26,12 @@ const HEADERS = [
 const MAX_FILE_BLOCKS = 2000;
 const PRUNED_PREFIX = '(Has been removed from context because:';
 const HIDDEN_RANGE_RE = /\/\/ \.\.\. \(lines \d+-\d+ hidden\) \.\.\./g;
+const REPO_LINE_RE = /^REPOSITORY:[ \t]*(.+?)[ \t]*$/;
+
+function matchRepoLine(line) {
+    const m = REPO_LINE_RE.exec(line);
+    return m ? m[1].trim() : '';
+}
 
 function blockStartRegex() {
     return /-{35}\r?\nFILE: (.*?)\r?\n-{35}\r?\n/g;
@@ -85,6 +91,24 @@ export function scanFileBlocks(text, potentialMarks = []) {
         for (let j = 0; j < potentialMarks.length; j++) {
             const pm = potentialMarks[j];
             if (pm.offset > cur.bodyStart && pm.offset < blockEnd) {
+                if (pm.isRepo) {
+                    let nextBoundary = blockEnd;
+                    for (let k = j + 1; k < potentialMarks.length; k++) {
+                        if (!potentialMarks[k].isRepo && potentialMarks[k].offset < nextBoundary) {
+                            nextBoundary = potentialMarks[k].offset;
+                            break;
+                        }
+                    }
+                    const tail = text.slice(pm.lineEnd, nextBoundary);
+                    if (tail.trim() === '') {
+                        const before = text.slice(cur.bodyStart, pm.offset);
+                        if (i + 1 < starts.length || /\n```\s*\n*$/.test(before)) {
+                            earlyEnd = pm.offset;
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 const textBefore = text.slice(cur.bodyStart, pm.offset);
                 if (/\n```\s*\n*$/.test(textBefore)) {
                     earlyEnd = pm.offset;
@@ -136,24 +160,68 @@ export function parseFileBlocks(text) {
  * follows it. This wraps the same two steps parseCombineCopyPrompt() performs
  * internally so the two can never drift apart on where a block ends.
  */
+function collectPotentialMarks(text, lines, lineOffsets) {
+    const marks = [];
+    for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        const offset = lineOffsets[i] !== undefined ? lineOffsets[i] : 0;
+        const def = matchHeader(trimmed);
+        if (def) {
+            marks.push({ line: i, def, offset, isRepo: false });
+            continue;
+        }
+        const repoName = matchRepoLine(trimmed);
+        if (repoName) {
+            const nextOffset = (i + 1 < lineOffsets.length) ? lineOffsets[i + 1] : text.length;
+            marks.push({ line: i, repoName, offset, lineEnd: nextOffset, isRepo: true });
+        }
+    }
+    return marks;
+}
+
+function assignRepositories(files, headerMarks, repoMarkers) {
+    const events = [];
+    headerMarks.forEach(m => events.push({ offset: m.offset, isRepo: false }));
+    repoMarkers.forEach(r => events.push({ offset: r.start, isRepo: true, name: r.name }));
+    events.sort((a, b) => a.offset - b.offset);
+
+    let eventIdx = 0;
+    let currentRepo = null;
+    files.forEach(file => {
+        while (eventIdx < events.length && events[eventIdx].offset <= file.start) {
+            currentRepo = events[eventIdx].isRepo ? events[eventIdx].name : null;
+            eventIdx += 1;
+        }
+        file.repository = currentRepo;
+    });
+}
+
 export function scanFileBlocksForText(text) {
     if (typeof text !== 'string' || !text) return [];
 
     const lines = text.split('\n');
     const lineOffsets = computeLineOffsets(text);
-    const potentialMarks = [];
+    const potentialMarks = collectPotentialMarks(text, lines, lineOffsets);
+    const files = scanFileBlocks(text, potentialMarks);
 
-    for (let i = 0; i < lines.length; i++) {
-        const def = matchHeader(lines[i].trim());
-        if (!def) continue;
-        potentialMarks.push({
-            line: i,
-            def,
-            offset: lineOffsets[i] !== undefined ? lineOffsets[i] : 0
-        });
-    }
+    const headerMarks = [];
+    const rawRepos = [];
+    potentialMarks.forEach(pm => {
+        if (isInsideAnyBlock(pm.offset, files)) return;
+        if (pm.isRepo) rawRepos.push({ name: pm.repoName, start: pm.offset, end: pm.lineEnd });
+        else headerMarks.push({ offset: pm.offset, def: pm.def });
+    });
 
-    return scanFileBlocks(text, potentialMarks);
+    const repoMarkers = rawRepos.filter(r => {
+        let prevDef = null;
+        for (let j = 0; j < headerMarks.length; j++) {
+            if (headerMarks[j].offset < r.start) prevDef = headerMarks[j].def;
+            else break;
+        }
+        return prevDef === null || prevDef.id === 'file_context' || prevDef.id === 'requested_file_context';
+    });
+    assignRepositories(files, headerMarks, repoMarkers);
+    return files;
 }
 
 function matchHeader(line) {
@@ -241,11 +309,41 @@ function preambleSpans(raw, limit, files) {
 }
 
 function emptyResult() {
-    return { isStructured: false, userRequest: null, sections: [], files: [], requestSpans: [] };
+    return {
+        isStructured: false,
+        userRequest: null,
+        sections: [],
+        files: [],
+        requestSpans: [],
+        repositories: [],
+        looseFileIndices: [],
+        repoMarkers: []
+    };
+}
+
+function groupFilesByRepository(files) {
+    const repositories = [];
+    const repoIndexByName = new Map();
+    const looseFileIndices = [];
+
+    files.forEach((file, idx) => {
+        const repoName = (file && typeof file.repository === 'string') ? file.repository.trim() : '';
+        if (!repoName) {
+            looseFileIndices.push(idx);
+            return;
+        }
+        if (!repoIndexByName.has(repoName)) {
+            repoIndexByName.set(repoName, repositories.length);
+            repositories.push({ name: repoName, fileIndices: [] });
+        }
+        repositories[repoIndexByName.get(repoName)].fileIndices.push(idx);
+    });
+
+    return { repositories, looseFileIndices };
 }
 
 /**
- * Returns { isStructured, userRequest, sections, files }.
+ * Returns { isStructured, userRequest, sections, files, requestSpans, repositories, looseFileIndices, repoMarkers }.
  * When isStructured is false the caller should render the raw text unchanged.
  */
 export function parseCombineCopyPrompt(raw) {
@@ -253,26 +351,36 @@ export function parseCombineCopyPrompt(raw) {
 
     const lines = raw.split('\n');
     const lineOffsets = computeLineOffsets(raw);
-    
-    const potentialMarks = [];
-    for (let i = 0; i < lines.length; i++) {
-        const def = matchHeader(lines[i].trim());
-        if (def) {
-            const offset = lineOffsets[i] !== undefined ? lineOffsets[i] : 0;
-            potentialMarks.push({ line: i, def, offset });
-        }
-    }
-
+    const potentialMarks = collectPotentialMarks(raw, lines, lineOffsets);
     const files = scanFileBlocks(raw, potentialMarks);
 
     const marks = [];
+    const rawRepos = [];
     for (let i = 0; i < potentialMarks.length; i++) {
         const pm = potentialMarks[i];
-        // A header string that lives inside a file's own body is just text,
-        // not a real section boundary.
+        // A header or REPOSITORY line inside a file's own body is just text,
+        // not a real section or repository boundary.
         if (isInsideAnyBlock(pm.offset, files)) continue;
-        marks.push({ line: pm.line, def: pm.def });
+        if (pm.isRepo) {
+            rawRepos.push({ name: pm.repoName, start: pm.offset, end: pm.lineEnd });
+        } else {
+            marks.push({ line: pm.line, def: pm.def, offset: pm.offset });
+        }
     }
+
+    // Only treat REPOSITORY: lines in the preamble or inside file context
+    // sections as file-context repository markers (when the payload is structured).
+    const hasStructuredAnchor = files.length > 0 || marks.length > 0;
+    const repoMarkers = hasStructuredAnchor ? rawRepos.filter(r => {
+        let prevDef = null;
+        for (let j = 0; j < marks.length; j++) {
+            if (marks[j].offset < r.start) prevDef = marks[j].def;
+            else break;
+        }
+        return prevDef === null || prevDef.id === 'file_context' || prevDef.id === 'requested_file_context';
+    }) : [];
+
+    assignRepositories(files, marks, repoMarkers);
 
     let userRequest = null;
     // Character ranges holding the request, so a composer can swap it out
@@ -282,17 +390,23 @@ export function parseCombineCopyPrompt(raw) {
     // Everything before the first recognised header (or the whole text, when
     // there are no headers at all) used to be discarded outright. Emitters
     // like `combineCopy -js` without `--system` ship bare file context with
-    // no header whatsoever, so that text is now kept: file blocks in it are
-    // already captured above, and any remaining prose becomes the request.
+    // no header whatsoever, so that text is now kept: file blocks and
+    // repository markers in it are already captured above, and any remaining
+    // prose becomes the request.
     const firstMarkOffset = marks.length > 0 ? lineOffsets[marks[0].line] : raw.length;
-    if (firstMarkOffset > 0) {
-        const preambleRanges = files
+    if (firstMarkOffset > 0 && hasStructuredAnchor) {
+        const preambleExclusions = files
             .filter(f => f.start < firstMarkOffset)
-            .map(f => ({ start: f.start, end: Math.min(f.end, firstMarkOffset) }));
-        const preambleText = stripRanges(raw.slice(0, firstMarkOffset), preambleRanges).trim();
+            .map(f => ({ start: f.start, end: Math.min(f.end, firstMarkOffset) }))
+            .concat(
+                repoMarkers
+                    .filter(r => r.start < firstMarkOffset)
+                    .map(r => ({ start: r.start, end: Math.min(r.end, firstMarkOffset) }))
+            );
+        const preambleText = stripRanges(raw.slice(0, firstMarkOffset), preambleExclusions).trim();
         if (preambleText) {
             userRequest = preambleText;
-            preambleSpans(raw, firstMarkOffset, files).forEach(span => requestSpans.push(span));
+            preambleSpans(raw, firstMarkOffset, preambleExclusions).forEach(span => requestSpans.push(span));
         }
     }
 
@@ -325,10 +439,13 @@ export function parseCombineCopyPrompt(raw) {
         }
 
         if (!body) continue;
+        const firstBodyLine = body.split(/\r?\n/, 1)[0].trim();
+        const sectionRepo = matchRepoLine(firstBodyLine) || null;
         sections.push({
             id: def.id + '_' + mIdx,
             title: def.title,
             icon: def.icon,
+            repository: sectionRepo,
             body,
             // Header line through the end of the body, stopping short of any
             // file block so removing a section never removes a file.
@@ -340,5 +457,15 @@ export function parseCombineCopyPrompt(raw) {
     const isStructured = files.length > 0 || userRequest !== null || sawFileContext || sections.length > 0;
     if (!isStructured) return emptyResult();
 
-    return { isStructured: true, userRequest, sections, files, requestSpans };
+    const { repositories, looseFileIndices } = groupFilesByRepository(files);
+    return {
+        isStructured: true,
+        userRequest,
+        sections,
+        files,
+        requestSpans,
+        repositories,
+        looseFileIndices,
+        repoMarkers
+    };
 }

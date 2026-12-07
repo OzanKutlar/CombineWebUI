@@ -118,12 +118,23 @@ function getTagValue(chunk, tag) {
     return val.trim();
 }
 
+function stripTagSections(chunk, tags) {
+    let stripped = chunk;
+    tags.forEach(tag => {
+        stripped = stripped.replace(new RegExp('<' + tag + '>[\\s\\S]*?</' + tag + '>', 'gi'), '');
+    });
+    return stripped;
+}
+
 function parseExecutionXml(xmlStr) {
     const phase = getTagValue(xmlStr, 'phase');
     if (phase !== 'EXECUTION') return null;
 
+    const headerXml = stripTagSections(xmlStr, ['files', 'markdown', 'tasks', 'queries']);
+    const repository = getTagValue(headerXml, 'repository');
     const data = {
         phase,
+        repository: repository || '',
         markdown: getTagValue(xmlStr, 'markdown'),
         commit_message: getTagValue(xmlStr, 'commit_message'),
         files: []
@@ -326,9 +337,10 @@ export function stripExecutionBlocks(text, rawBlock) {
  */
 function buildContextFileIndex(messages, beforeIndex) {
     const byPath = new Map();
+    const byRepoPath = new Map();
     const byBasename = new Map();
 
-    if (!Array.isArray(messages)) return { byPath, byBasename };
+    if (!Array.isArray(messages)) return { byPath, byRepoPath, byBasename };
 
     const limit = Number.isFinite(beforeIndex) ? beforeIndex : messages.length;
     for (let i = 0; i < limit && i < messages.length; i++) {
@@ -342,17 +354,27 @@ function buildContextFileIndex(messages, beforeIndex) {
             if (f.isPruned || f.isPartial || !f.path) return;
             const norm = f.path.replace(/\\/g, '/');
             byPath.set(norm, f.content);
+            const repo = (typeof f.repository === 'string') ? f.repository.trim().toLowerCase() : '';
+            if (repo) byRepoPath.set(repo + '::' + norm, f.content);
             const base = norm.split('/').pop();
             if (!byBasename.has(base)) byBasename.set(base, []);
             if (byBasename.get(base).indexOf(norm) === -1) byBasename.get(base).push(norm);
         });
     }
-    return { byPath, byBasename };
+    return { byPath, byRepoPath, byBasename };
 }
 
-function resolveContextFile(path, contextIndex) {
+function resolveContextFile(path, contextIndex, targetRepo) {
     if (!path) return null;
-    const norm = path.replace(/\\/g, '/');
+    let norm = path.replace(/\\/g, '/');
+    const repoKey = (typeof targetRepo === 'string') ? targetRepo.trim().toLowerCase() : '';
+    if (repoKey) {
+        const prefix = repoKey + '/';
+        if (norm.toLowerCase().startsWith(prefix)) norm = norm.slice(prefix.length);
+        if (contextIndex.byRepoPath.has(repoKey + '::' + norm)) {
+            return contextIndex.byRepoPath.get(repoKey + '::' + norm);
+        }
+    }
     if (contextIndex.byPath.has(norm)) return contextIndex.byPath.get(norm);
 
     const suffixMatches = [];
@@ -460,6 +482,7 @@ export function handleExecutionPayload(assistantMsg, messages) {
 
     const items = payloads.map(extracted => {
         const data = extracted.data || {};
+        const repository = (typeof data.repository === 'string') ? data.repository.trim() : '';
         const files = Array.isArray(data.files) ? data.files : [];
         let totalAdded = 0;
         let totalRemoved = 0;
@@ -467,7 +490,7 @@ export function handleExecutionPayload(assistantMsg, messages) {
 
         const fileRows = files.map(f => {
             const action = (f.action || 'modify').toLowerCase();
-            const original = action === 'command' ? null : resolveContextFile(f.path, contextIndex);
+            const original = action === 'command' ? null : resolveContextFile(f.path, contextIndex, repository);
             const stats = computeFileStats(f, original);
             if (!stats.unknown) {
                 anyKnown = true;
@@ -489,6 +512,7 @@ export function handleExecutionPayload(assistantMsg, messages) {
             fullBlock: extracted.fullBlock,
             start: extracted.start,
             end: extracted.end,
+            repository,
             markdown: (typeof data.markdown === 'string') ? data.markdown : '',
             commitMessage: data.commit_message || '',
             totals: { added: totalAdded, removed: totalRemoved, known: anyKnown },
@@ -498,6 +522,7 @@ export function handleExecutionPayload(assistantMsg, messages) {
 
     const first = items[0];
     assistantMsg.executionInfo = {
+        repository: first.repository,
         commitMessage: first.commitMessage,
         parseFailed: false,
         totals: first.totals,

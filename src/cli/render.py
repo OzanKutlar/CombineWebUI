@@ -95,8 +95,10 @@ def _exec_card(payload):
         style = _ACTION_STYLES.get(action, 'white')
         table.add_row(f'[{style}]{escape(action)}[/{style}]', escape(str(target or '')))
     commit = str(data.get('commit_message') or '').strip().splitlines()
+    repo = str(data.get('repository') or '').strip()
     count = len(files)
-    out.append(Panel(table, title=f'⚙ EXECUTION · {count} file(s)',
+    title = f'⚙ EXECUTION · {escape(repo)} · {count} file(s)' if repo else f'⚙ EXECUTION · {count} file(s)'
+    out.append(Panel(table, title=title,
                      subtitle=escape(commit[0]) if commit else None, border_style='magenta'))
     return out
 
@@ -124,7 +126,7 @@ def reply_renderables(msg):
     return out
 
 
-def _files_card(files):
+def _files_card(files, title=None):
     table = Table(box=None, header_style='bold', pad_edge=False)
     table.add_column('#', justify='right', style='cyan')
     table.add_column('File')
@@ -140,12 +142,12 @@ def _files_card(files):
         table.add_row(str(number), escape(block['path']), size, state)
     more = len(files) - MAX_CARD_ROWS
     count = len(files)
-    return Panel(table, title=f'{count} file(s)', subtitle=f'{more} more' if more > 0 else None,
+    return Panel(table, title=title or f'{count} file(s)', subtitle=f'{more} more' if more > 0 else None,
                  border_style='blue')
 
 
 def prompt_renderables(msg):
-    """A user prompt: its request as markdown, plus file and section summaries."""
+    """A user prompt: its request as markdown, plus repo, file and section summaries."""
     content = _content(msg)
     parsed = parse_combinecopy_prompt(content)
     if not parsed['isStructured']:
@@ -154,11 +156,19 @@ def prompt_renderables(msg):
     request = parsed.get('userRequest') or ''
     if request.strip():
         out.append(Panel(_markdown(request), title='Request', border_style='cyan'))
-    if parsed['files']:
+    repos = parsed.get('repositories') or []
+    for repo in repos:
+        repo_files = [parsed['files'][idx] for idx in repo['fileIndices']]
+        out.append(_files_card(repo_files, title=f"Repo {escape(repo['name'])} added · {len(repo_files)} file(s)"))
+    loose = [parsed['files'][idx] for idx in (parsed.get('looseFileIndices') or [])]
+    if loose:
+        out.append(_files_card(loose))
+    elif not repos and parsed['files']:
         out.append(_files_card(parsed['files']))
     names = []
     for section in parsed['sections']:
-        title = section['title']
+        sec_repo = section.get('repository')
+        title = f"{section['title']} · {sec_repo}" if sec_repo else section['title']
         size = format_tokens(count_tokens(section['body']))
         names.append(f'{title} ≈{size}')
     if names:
