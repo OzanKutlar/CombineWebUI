@@ -65,8 +65,8 @@ export const EXAM_MODES = Object.freeze([
         shortLabel: 'Cloze',
         icon: 'text-cursor-input',
         instant: false,
-        available: false,
-        batchLabel: 'Batch 3',
+        available: true,
+        batchLabel: '',
         description: 'Fill in load-bearing expressions blanked directly inside the diff with instant ground-truth checking.'
     },
     {
@@ -76,8 +76,8 @@ export const EXAM_MODES = Object.freeze([
         shortLabel: 'Contract Cloze',
         icon: 'braces',
         instant: false,
-        available: false,
-        batchLabel: 'Batch 3',
+        available: true,
+        batchLabel: '',
         description: 'Deduce masked API keys, defaults, status codes, and early-exit returns by inspecting callers across files.'
     },
     {

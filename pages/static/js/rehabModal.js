@@ -24,6 +24,13 @@ import {
     buildInteractiveLineMarkers,
     buildExploredHunksSet
 } from './rehabModeInteractive.js';
+import { generateClozeExam } from './rehabExaminerCloze.js';
+import {
+    renderClozeWorkPane,
+    buildFileClozeMap,
+    syncClozeDraftValue,
+    checkSingleClozeBlank
+} from './rehabModeCloze.js';
 import {
     rehabState,
     refreshRehabSessions,
@@ -49,6 +56,7 @@ const ui = {
     showContext: false,
     selectedMode: 'teachback',
     questionCount: 3,
+    clozeCount: 4,
     difficulty: 'standard',
     busyTask: null,
     busyLabel: '',
@@ -679,12 +687,22 @@ function buildDiffPane() {
 
     const exam = activeExam();
     const isLineInteractive = exam && (exam.mode === 'pr_review' || exam.mode === 'spotlight');
+    const isClozeMode = exam && (exam.mode === 'cloze' || exam.mode === 'contract_cloze');
+    const modeCtx = isClozeMode ? createModeContext() : null;
+    const fileClozeMap = (isClozeMode && currentFile) ? buildFileClozeMap(exam, currentFile.path, modeCtx) : null;
+
     if (isLineInteractive && !ui.recallMode) {
         const hintBar = document.createElement('div');
         hintBar.className = 'px-3 py-1 border-b border-gb-bgLight2 bg-gb-blueAccent/10 text-[11px] text-gb-blueAccent flex items-center gap-1.5 shrink-0';
         hintBar.innerHTML = exam.mode === 'pr_review'
             ? '<i data-lucide="mouse-pointer-click" class="w-3 h-3 shrink-0"></i> Click any diff line below to pin a PR review comment'
             : '<i data-lucide="crosshair" class="w-3 h-3 shrink-0"></i> Click any diff line below to verify your read or probe it';
+        pane.appendChild(hintBar);
+    } else if (isClozeMode && !ui.recallMode) {
+        const blankCountHere = fileClozeMap ? fileClozeMap.size : 0;
+        const hintBar = document.createElement('div');
+        hintBar.className = 'px-3 py-1 border-b border-gb-bgLight2 bg-gb-purpleAccent/10 text-[11px] text-gb-purpleAccent flex items-center gap-1.5 shrink-0';
+        hintBar.innerHTML = `<i data-lucide="text-cursor-input" class="w-3 h-3 shrink-0"></i> ${blankCountHere} inline blank${blankCountHere === 1 ? '' : 's'} in this file · type directly in the diff and press Enter`;
         pane.appendChild(hintBar);
     }
 
@@ -714,6 +732,18 @@ function buildDiffPane() {
                 };
                 ui.errorMessage = '';
                 renderCurrentView();
+            };
+        }
+        if (isClozeMode && fileClozeMap && fileClozeMap.size > 0) {
+            diffOpts.clozeBlanks = fileClozeMap;
+            diffOpts.clozeDisabled = ui.busyTask !== null;
+            diffOpts.onClozeInput = (blank, val, srcEl) => {
+                const realBlank = (exam.data.blanks || []).find(b => b && b.id === blank.id);
+                if (realBlank) syncClozeDraftValue(exam, realBlank, val, srcEl, modeCtx);
+            };
+            diffOpts.onClozeSubmit = (blank, val) => {
+                const realBlank = (exam.data.blanks || []).find(b => b && b.id === blank.id);
+                if (realBlank) checkSingleClozeBlank(exam, realBlank, val, modeCtx);
             };
         }
         const diffEl = renderFileDiffElement(currentFile, diffOpts);
@@ -834,7 +864,26 @@ function buildExamSetupPanel() {
     wrap.appendChild(groupsWrap);
 
     const chosenMode = getExamMode(ui.selectedMode);
-    if (chosenMode.id === 'defense') {
+    if (chosenMode.id === 'cloze' || chosenMode.id === 'contract_cloze') {
+        const configRow = document.createElement('div');
+        configRow.className = 'bg-gb-bgDarkest border border-gb-bgLight2 rounded-lg p-3.5 flex items-center justify-between gap-3';
+        const lbl = document.createElement('span');
+        lbl.className = 'text-[11px] font-bold uppercase tracking-wider text-gb-fgDark';
+        lbl.textContent = 'Blanks to mask';
+        const btns = document.createElement('div');
+        btns.className = 'flex gap-1.5';
+        [3, 4, 6].forEach(n => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'prune-chip px-3' + (ui.clozeCount === n ? ' prune-chip-active' : '');
+            b.textContent = String(n);
+            b.onclick = () => { ui.clozeCount = n; renderCurrentView(); };
+            btns.appendChild(b);
+        });
+        configRow.appendChild(lbl);
+        configRow.appendChild(btns);
+        wrap.appendChild(configRow);
+    } else if (chosenMode.id === 'defense') {
         const configRow = document.createElement('div');
         configRow.className = 'grid grid-cols-2 gap-3 bg-gb-bgDarkest border border-gb-bgLight2 rounded-lg p-3.5';
 
@@ -959,17 +1008,34 @@ async function handleStartSelectedMode() {
     });
 
     try {
-        const exam = await generateDefenseExam(ui.session, modelId, {
-            count: ui.questionCount,
-            difficulty: ui.difficulty,
-            previousPrompts,
-            signal: ui.abortController.signal
-        });
+        let exam;
+        if (mode.id === 'cloze' || mode.id === 'contract_cloze') {
+            exam = await generateClozeExam(ui.session, modelId, {
+                mode: mode.id,
+                count: ui.clozeCount,
+                signal: ui.abortController.signal
+            });
+        } else {
+            exam = await generateDefenseExam(ui.session, modelId, {
+                count: ui.questionCount,
+                difficulty: ui.difficulty,
+                previousPrompts,
+                signal: ui.abortController.signal
+            });
+        }
         ui.session.exams = (ui.session.exams || []).concat([exam]);
         ui.session = await saveRehabSession(ui.session);
         ui.examId = exam.id;
         ui.questionIdx = 0;
-        syncFileTabToActiveQuestion();
+        if (mode.id === 'cloze' || mode.id === 'contract_cloze') {
+            const firstBlank = exam.data && Array.isArray(exam.data.blanks) ? exam.data.blanks[0] : null;
+            if (firstBlank && typeof firstBlank.fileIndex === 'number') {
+                ui.fileIdx = firstBlank.fileIndex;
+                ui.pendingScrollLineKey = firstBlank.lineKey;
+            }
+        } else {
+            syncFileTabToActiveQuestion();
+        }
     } catch (e) {
         if (e.name !== 'AbortError') {
             ui.errorMessage = e.message || 'Failed to generate exam.';
@@ -1064,6 +1130,9 @@ function buildActiveExamPanel(exam) {
     }
     if (exam.mode === 'spotlight') {
         return renderSpotlightWorkPane(exam, createModeContext());
+    }
+    if (exam.mode === 'cloze' || exam.mode === 'contract_cloze') {
+        return renderClozeWorkPane(exam, createModeContext());
     }
     const wrap = document.createElement('div');
     wrap.className = 'flex-1 min-h-0 flex flex-col';

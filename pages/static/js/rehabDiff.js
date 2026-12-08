@@ -221,6 +221,10 @@ export function renderFileDiffElement(fileEntry, options = {}) {
     const selectedLineKey = typeof options.selectedLineKey === 'string' ? options.selectedLineKey : '';
     const lineMarkers = options.lineMarkers instanceof Map ? options.lineMarkers : null;
     const exploredHunks = options.exploredHunks instanceof Set ? options.exploredHunks : null;
+    const clozeBlanks = options.clozeBlanks instanceof Map ? options.clozeBlanks : null;
+    const onClozeInput = typeof options.onClozeInput === 'function' ? options.onClozeInput : null;
+    const onClozeSubmit = typeof options.onClozeSubmit === 'function' ? options.onClozeSubmit : null;
+    const clozeDisabled = Boolean(options.clozeDisabled);
     let renderedLines = 0;
 
     for (let h = 0; h < hunks.length; h++) {
@@ -283,7 +287,19 @@ export function renderFileDiffElement(fileEntry, options = {}) {
 
             const code = document.createElement('span');
             code.className = 'rehab-diff-code';
-            code.textContent = line.text;
+            const blank = clozeBlanks ? clozeBlanks.get(lineKey) : null;
+            const targetPos = (blank && typeof blank.target === 'string' && blank.target.length > 0)
+                ? line.text.indexOf(blank.target)
+                : -1;
+            if (blank && targetPos >= 0) {
+                const before = line.text.slice(0, targetPos);
+                const after = line.text.slice(targetPos + blank.target.length);
+                if (before) code.appendChild(document.createTextNode(before));
+                code.appendChild(buildInlineClozeControl(blank, { onClozeInput, onClozeSubmit, disabled: clozeDisabled }));
+                if (after) code.appendChild(document.createTextNode(after));
+            } else {
+                code.textContent = line.text;
+            }
 
             row.appendChild(oldNum);
             row.appendChild(newNum);
@@ -347,6 +363,84 @@ export function scrollDiffToHunk(container, hunkIndex) {
     if (target && typeof target.scrollIntoView === 'function') {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+}
+
+function buildInlineClozeControl(blank, { onClozeInput, onClozeSubmit, disabled }) {
+    const holder = document.createElement('span');
+    holder.className = 'inline-flex items-center gap-1 align-baseline';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    input.dataset.clozeSync = blank.id;
+    input.dataset.clozeOrigin = 'diff';
+    const verdictCls = blank.verdict ? ` rehab-cloze-${blank.verdict}` : '';
+    input.className = `rehab-cloze-input${verdictCls}`;
+    const widthCh = Math.max(8, Math.min(34, (blank.target || '').length + 2));
+    input.style.width = `${widthCh}ch`;
+    input.placeholder = blank.id || '???';
+    input.title = blank.hint ? `${blank.id}: ${blank.hint}` : blank.id;
+    input.value = typeof blank.draftValue === 'string' ? blank.draftValue : (blank.userAnswer || '');
+    input.disabled = disabled || blank.verdict === 'strong' || Boolean(blank.revealed);
+
+    input.addEventListener('click', (e) => e.stopPropagation());
+    input.addEventListener('input', () => {
+        if (onClozeInput) onClozeInput(blank, input.value, input);
+    });
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !disabled && onClozeSubmit) {
+            e.preventDefault();
+            onClozeSubmit(blank, input.value);
+        }
+    });
+    holder.appendChild(input);
+
+    if (blank.revealed || blank.verdict === 'missed') {
+        const rev = document.createElement('span');
+        rev.className = 'rehab-cloze-reveal';
+        rev.textContent = `=> ${blank.target}`;
+        rev.title = 'Original expression in the diff';
+        holder.appendChild(rev);
+    }
+    return holder;
+}
+
+/**
+ * Collects candidate added (`+`) code lines across the session with compact
+ * sequential IDs (`L1`, `L2`, ...) so small models can anchor Cloze targets
+ * accurately without miscounting line numbers or paths.
+ */
+export function collectAddedDiffLines(session, maxLines = 220) {
+    if (!session || !Array.isArray(session.files)) return [];
+    const out = [];
+    for (let fIdx = 0; fIdx < session.files.length; fIdx++) {
+        const file = session.files[fIdx];
+        const filePath = file.path || `file_${fIdx + 1}`;
+        const hunks = buildFileDiffHunks(file);
+        for (let hIdx = 0; hIdx < hunks.length; hIdx++) {
+            const hunk = hunks[hIdx];
+            for (let lIdx = 0; lIdx < hunk.lines.length; lIdx++) {
+                if (out.length >= maxLines) return out;
+                const line = hunk.lines[lIdx];
+                if (line.type !== 'add') continue;
+                const trimmed = (line.text || '').trim();
+                if (trimmed.length < 5) continue;
+                if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+                out.push({
+                    lineId: `L${out.length + 1}`,
+                    fileIndex: fIdx,
+                    filePath,
+                    hunkIndex: hIdx,
+                    lineIndex: lIdx,
+                    lineKey: makeDiffLineKey(filePath, hIdx, lIdx),
+                    lineNum: line.newLine !== null ? line.newLine : (lIdx + 1),
+                    text: line.text
+                });
+            }
+        }
+    }
+    return out;
 }
 
 export function scrollDiffToLine(container, lineKey) {

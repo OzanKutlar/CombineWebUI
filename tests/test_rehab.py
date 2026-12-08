@@ -282,3 +282,41 @@ def test_rehab_pr_review_and_spotlight_persistence(isolated_rehab_dirs):
     assert sp_ex["summary"]["scorePercent"] == 100
     assert sp_ex["summary"]["answered"] == 1
     assert sp_ex["summary"]["total"] == 2
+
+
+def test_rehab_cloze_modes_persistence(isolated_rehab_dirs):
+    client = TestClient(app)
+    payload = {
+        "title": "Validate timeout bounds",
+        "files": [
+            {
+                "path": "client.py",
+                "action": "modify",
+                "hunks": [{"search": "timeout = raw", "replace": "timeout = max(1, min(30, raw))"}],
+                "added": 1,
+                "removed": 1,
+            }
+        ],
+    }
+    sid = client.post("/v1/rehab/intake", json=payload).json()["session"]["id"]
+    session = client.get(f"/v1/rehab/sessions/{sid}").json()
+    session["exams"] = [
+        {
+            "id": "exam_cloze_1",
+            "mode": "contract_cloze",
+            "model": "small-local",
+            "data": {
+                "blanks": [
+                    {"id": "B1", "target": "max(1, min(30, raw))", "verdict": "strong", "category": "edge-cases"},
+                    {"id": "B2", "target": "30", "verdict": "partial", "category": "api-contract"},
+                ]
+            },
+        }
+    ]
+    saved = client.put(f"/v1/rehab/sessions/{sid}", json=session).json()["session"]
+    ex = saved["exams"][0]
+    assert ex["status"] == "completed"
+    assert ex["summary"]["scorePercent"] == 75
+    assert ex["summary"]["strong"] == 1
+    assert ex["summary"]["partial"] == 1
+    assert ex["summary"]["weakTags"] == ["api-contract"]

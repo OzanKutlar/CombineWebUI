@@ -3003,3 +3003,51 @@ body {
     opacity: 0.5;
     cursor: not-allowed;
 }
+
+.rehab-cloze-input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.3;
+    padding: 0 5px;
+    margin: 0 2px;
+    border-radius: 4px;
+    border: 1px solid rgb(var(--gb-purple-accent) / 0.75);
+    background: rgb(var(--gb-bg-darkest));
+    color: rgb(var(--gb-fg-lightest));
+    outline: none;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.rehab-cloze-input:focus {
+    border-color: rgb(var(--gb-blue-accent));
+    box-shadow: 0 0 0 2px rgb(var(--gb-blue-accent) / 0.3);
+}
+
+.rehab-cloze-strong {
+    border-color: rgb(var(--gb-green-accent)) !important;
+    background: rgb(var(--gb-green-accent) / 0.16) !important;
+    color: rgb(var(--gb-green-accent)) !important;
+}
+
+.rehab-cloze-partial {
+    border-color: rgb(var(--gb-yellow-accent)) !important;
+    background: rgb(var(--gb-yellow-accent) / 0.16) !important;
+    color: rgb(var(--gb-yellow-accent)) !important;
+}
+
+.rehab-cloze-missed {
+    border-color: rgb(var(--gb-red-accent)) !important;
+    background: rgb(var(--gb-red-accent) / 0.16) !important;
+}
+
+.rehab-cloze-reveal {
+    display: inline-block;
+    padding: 0 5px;
+    margin-left: 3px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    color: rgb(var(--gb-aqua-accent));
+    background: rgb(var(--gb-aqua-accent) / 0.14);
+    border: 1px solid rgb(var(--gb-aqua-accent) / 0.35);
+}
