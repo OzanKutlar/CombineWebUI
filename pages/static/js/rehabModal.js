@@ -31,6 +31,8 @@ import {
     syncClozeDraftValue,
     checkSingleClozeBlank
 } from './rehabModeCloze.js';
+import { generateDryRunExam, generateDataFlowExam } from './rehabExaminerTrace.js';
+import { renderTracerWorkPane, renderDataFlowWorkPane } from './rehabModeTrace.js';
 import {
     rehabState,
     refreshRehabSessions,
@@ -68,6 +70,7 @@ const ui = {
     pendingScrollLineKey: null,
     selectedLine: null,
     spotlightTab: 'verify',
+    traceCaseIdx: 0,
     draftAnswers: new Map()
 };
 
@@ -543,6 +546,7 @@ function openSessionInWorkbench(session) {
     ui.pendingScrollHunkIdx = null;
     ui.pendingScrollLineKey = null;
     ui.selectedLine = null;
+    ui.traceCaseIdx = 0;
     ui.errorMessage = '';
     const exams = Array.isArray(session.exams) ? session.exams : [];
     const latest = exams.length > 0 ? exams[exams.length - 1] : null;
@@ -809,7 +813,9 @@ function buildExamSetupPanel() {
             btn.onclick = () => {
                 ui.examId = ex.id;
                 ui.questionIdx = 0;
+                ui.traceCaseIdx = 0;
                 ui.editingTeachBack = false;
+                ui.selectedLine = null;
                 syncFileTabToActiveQuestion();
                 renderCurrentView();
             };
@@ -1015,6 +1021,14 @@ async function handleStartSelectedMode() {
                 count: ui.clozeCount,
                 signal: ui.abortController.signal
             });
+        } else if (mode.id === 'tracer') {
+            exam = await generateDryRunExam(ui.session, modelId, {
+                signal: ui.abortController.signal
+            });
+        } else if (mode.id === 'dataflow') {
+            exam = await generateDataFlowExam(ui.session, modelId, {
+                signal: ui.abortController.signal
+            });
         } else {
             exam = await generateDefenseExam(ui.session, modelId, {
                 count: ui.questionCount,
@@ -1027,12 +1041,19 @@ async function handleStartSelectedMode() {
         ui.session = await saveRehabSession(ui.session);
         ui.examId = exam.id;
         ui.questionIdx = 0;
+        ui.traceCaseIdx = 0;
         if (mode.id === 'cloze' || mode.id === 'contract_cloze') {
             const firstBlank = exam.data && Array.isArray(exam.data.blanks) ? exam.data.blanks[0] : null;
             if (firstBlank && typeof firstBlank.fileIndex === 'number') {
                 ui.fileIdx = firstBlank.fileIndex;
                 ui.pendingScrollLineKey = firstBlank.lineKey;
             }
+        } else if (mode.id === 'tracer') {
+            const firstCase = exam.data && Array.isArray(exam.data.cases) ? exam.data.cases[0] : null;
+            if (firstCase && firstCase.file) focusFileTabByPath(firstCase.file);
+        } else if (mode.id === 'dataflow') {
+            const firstStage = exam.data && Array.isArray(exam.data.stages) ? exam.data.stages[0] : null;
+            if (firstStage && firstStage.file) focusFileTabByPath(firstStage.file);
         } else {
             syncFileTabToActiveQuestion();
         }
@@ -1045,6 +1066,16 @@ async function handleStartSelectedMode() {
         ui.abortController = null;
         renderCurrentView();
     }
+}
+
+function focusFileTabByPath(targetPath) {
+    if (!targetPath || !ui.session || !Array.isArray(ui.session.files)) return;
+    const norm = targetPath.replace(/\\/g, '/').toLowerCase();
+    let idx = ui.session.files.findIndex(f => (f.path || '').replace(/\\/g, '/').toLowerCase() === norm);
+    if (idx < 0) {
+        idx = ui.session.files.findIndex(f => (f.path || '').replace(/\\/g, '/').toLowerCase().endsWith(norm));
+    }
+    if (idx >= 0) ui.fileIdx = idx;
 }
 
 function createModeContext() {
@@ -1097,6 +1128,13 @@ function createModeContext() {
         setSelectedLine: (sel) => { ui.selectedLine = sel; },
         getSpotlightTab: () => ui.spotlightTab,
         setSpotlightTab: (tab) => { ui.spotlightTab = tab; },
+        getTraceCaseIdx: () => ui.traceCaseIdx,
+        setTraceCaseIdx: (idx) => { ui.traceCaseIdx = idx; },
+        focusFileByPath: (filePath) => {
+            focusFileTabByPath(filePath);
+            ui.recallMode = false;
+            renderCurrentView();
+        },
         focusLine: (fileIndex, lineKey) => {
             if (typeof fileIndex === 'number' && fileIndex >= 0) ui.fileIdx = fileIndex;
             ui.recallMode = false;
@@ -1133,6 +1171,12 @@ function buildActiveExamPanel(exam) {
     }
     if (exam.mode === 'cloze' || exam.mode === 'contract_cloze') {
         return renderClozeWorkPane(exam, createModeContext());
+    }
+    if (exam.mode === 'tracer') {
+        return renderTracerWorkPane(exam, createModeContext());
+    }
+    if (exam.mode === 'dataflow') {
+        return renderDataFlowWorkPane(exam, createModeContext());
     }
     const wrap = document.createElement('div');
     wrap.className = 'flex-1 min-h-0 flex flex-col';

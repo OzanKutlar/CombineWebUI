@@ -320,3 +320,58 @@ def test_rehab_cloze_modes_persistence(isolated_rehab_dirs):
     assert ex["summary"]["strong"] == 1
     assert ex["summary"]["partial"] == 1
     assert ex["summary"]["weakTags"] == ["api-contract"]
+
+
+def test_rehab_tracer_and_dataflow_persistence(isolated_rehab_dirs):
+    client = TestClient(app)
+    payload = {
+        "title": "Normalize payload field",
+        "files": [
+            {
+                "path": "pipeline.py",
+                "action": "modify",
+                "hunks": [{"search": "val = req['x']", "replace": "val = str(req.get('x') or '').strip()"}],
+                "added": 1,
+                "removed": 1,
+            }
+        ],
+    }
+    sid = client.post("/v1/rehab/intake", json=payload).json()["session"]["id"]
+    session = client.get(f"/v1/rehab/sessions/{sid}").json()
+    session["exams"] = [
+        {
+            "id": "exam_trace_1",
+            "mode": "tracer",
+            "model": "small-local",
+            "data": {
+                "cases": [
+                    {"id": "C1", "kind": "happy", "category": "control-flow", "grade": {"verdict": "strong"}},
+                    {"id": "C2", "kind": "edge", "category": "edge-cases", "grade": {"verdict": "missed"}},
+                ]
+            },
+        },
+        {
+            "id": "exam_df_1",
+            "mode": "dataflow",
+            "model": "small-local",
+            "data": {
+                "subject": "val",
+                "stages": [
+                    {"id": "DF1", "key": "origin", "blanked": False, "anchorText": "Read from req"},
+                    {"id": "DF2", "key": "transform", "blanked": True, "grade": {"verdict": "strong"}},
+                    {"id": "DF3", "key": "fallback", "blanked": True, "grade": {"verdict": "partial"}},
+                ],
+            },
+        },
+    ]
+    saved = client.put(f"/v1/rehab/sessions/{sid}", json=session).json()["session"]
+    tr = saved["exams"][0]
+    df = saved["exams"][1]
+
+    assert tr["status"] == "completed"
+    assert tr["summary"]["scorePercent"] == 50
+    assert tr["summary"]["weakTags"] == ["edge-cases"]
+    assert df["status"] == "completed"
+    assert df["summary"]["total"] == 2
+    assert df["summary"]["scorePercent"] == 75
+    assert df["summary"]["weakTags"] == ["data-flow"]

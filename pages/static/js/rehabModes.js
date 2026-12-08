@@ -87,8 +87,8 @@ export const EXAM_MODES = Object.freeze([
         shortLabel: 'Dry-Run',
         icon: 'play',
         instant: false,
-        available: false,
-        batchLabel: 'Batch 4',
+        available: true,
+        batchLabel: '',
         description: 'Predict outputs, state mutations, and branches for 3 concrete inputs (happy, edge, weird) before revealing the trace.'
     },
     {
@@ -98,8 +98,8 @@ export const EXAM_MODES = Object.freeze([
         shortLabel: 'Data-Flow',
         icon: 'git-branch',
         instant: false,
-        available: false,
-        batchLabel: 'Batch 4',
+        available: true,
+        batchLabel: '',
         description: 'Trace a changed field across files through Origin, Validation, Consumer, and Missing/Invalid stages.'
     },
     {
