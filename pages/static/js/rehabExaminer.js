@@ -10,6 +10,7 @@ import { REHAB_MAX_TOKENS_GENERATE, REHAB_MAX_TOKENS_GRADE } from './config.js';
 import { scanJsonObjects, safeJsonParse } from './execution.js';
 import { buildExaminerDiffDigest, buildSingleFileDiffDigest } from './rehabDiff.js';
 import { store } from './storage.js';
+export { EXAM_MODES } from './rehabModes.js';
 
 export const REHAB_CATEGORIES = Object.freeze([
     'control-flow',
@@ -21,30 +22,6 @@ export const REHAB_CATEGORIES = Object.freeze([
     'architecture'
 ]);
 
-export const EXAM_MODES = Object.freeze([
-    {
-        id: 'defense',
-        label: 'Oral Defense',
-        icon: 'message-square-code',
-        description: 'Defend the diff in your own words: execution traces, invariants, trade-offs, and failure modes.',
-        available: true
-    },
-    {
-        id: 'bughunt',
-        label: 'Bug Hunt',
-        icon: 'bug',
-        description: 'Spot subtle injected flaws directly in a shadow copy of the diff.',
-        available: false
-    },
-    {
-        id: 'reconstruct',
-        label: 'Code Reconstruction',
-        icon: 'code-2',
-        description: 'Rewrite a core logic block from scratch and get semantic grading against the original.',
-        available: false
-    }
-]);
-
 const MAX_SSE_CHUNKS = 50000;
 
 function isModelStreamingEnabled(modelId) {
@@ -52,7 +29,7 @@ function isModelStreamingEnabled(modelId) {
     return found ? found.stream_enabled !== false : true;
 }
 
-function extractUpstreamError(rawText, status) {
+export function extractUpstreamError(rawText, status) {
     try {
         const parsed = JSON.parse(rawText);
         if (parsed && parsed.error && parsed.error.message) return String(parsed.error.message);
@@ -74,7 +51,7 @@ function extractFirstJsonObject(text) {
     return null;
 }
 
-async function requestCompletionJson(modelId, messages, { maxTokens, signal }) {
+export async function requestCompletionJson(modelId, messages, { maxTokens, signal, temperature = 0.3 }) {
     if (!modelId) throw new Error('Select an Examiner model first.');
     const res = await fetch('/v1/chat/completions', {
         method: 'POST',
@@ -83,7 +60,7 @@ async function requestCompletionJson(modelId, messages, { maxTokens, signal }) {
         body: JSON.stringify({
             model: modelId,
             stream: false,
-            temperature: 0.3,
+            temperature,
             max_tokens: maxTokens,
             messages
         })
@@ -106,7 +83,7 @@ async function requestCompletionJson(modelId, messages, { maxTokens, signal }) {
     throw new Error('The Examiner model did not return valid JSON. Try again or pick another Examiner model.');
 }
 
-function normalizeCategory(raw) {
+export function normalizeCategory(raw) {
     const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
     return REHAB_CATEGORIES.includes(clean) ? clean : 'control-flow';
 }
@@ -306,7 +283,23 @@ export async function askDefenseFollowup(session, question, userMessage, modelId
     });
     messages.push({ role: 'user', content: userMessage });
 
+    return await streamCompletionMarkdown(modelId, messages, {
+        maxTokens: 1500,
+        signal: options.signal,
+        onDelta
+    });
+}
+
+/**
+ * Shared streaming markdown completion helper used by follow-up threads,
+ * PR Reviewer, and Line Spotlight.
+ */
+export async function streamCompletionMarkdown(modelId, messages, options = {}) {
+    if (!modelId) throw new Error('Select an Examiner model first.');
+    const onDelta = typeof options.onDelta === 'function' ? options.onDelta : () => {};
+    const maxTokens = Number(options.maxTokens) || 1500;
     const stream = isModelStreamingEnabled(modelId);
+
     const res = await fetch('/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -314,8 +307,8 @@ export async function askDefenseFollowup(session, question, userMessage, modelId
         body: JSON.stringify({
             model: modelId,
             stream,
-            temperature: 0.3,
-            max_tokens: 1500,
+            temperature: typeof options.temperature === 'number' ? options.temperature : 0.3,
+            max_tokens: maxTokens,
             messages
         })
     });

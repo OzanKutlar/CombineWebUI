@@ -8,8 +8,11 @@ import { openModelModal } from './models.js';
 import { showConfirmModal } from './modals.js';
 import { formatMarkdown } from './message.js';
 import { resolveRehabModel, getRehabModelObj, isMeteredRehabModel } from './rehabModel.js';
-import { renderFileDiffElement, parseManualDiffOrPayload } from './rehabDiff.js';
-import { EXAM_MODES, generateDefenseExam, gradeDefenseAnswer, askDefenseFollowup } from './rehabExaminer.js';
+import { renderFileDiffElement, parseManualDiffOrPayload, scrollDiffToHunk } from './rehabDiff.js';
+import { EXAM_MODES, MODE_GROUPS, getExamMode, getExamModeLabel } from './rehabModes.js';
+import { generateDefenseExam, gradeDefenseAnswer, askDefenseFollowup } from './rehabExaminer.js';
+import { createTeachBackExam, createHunkSignoffExam } from './rehabExaminerReview.js';
+import { renderTeachBackWorkPane, renderHunkSignoffWorkPane } from './rehabModeReview.js';
 import {
     rehabState,
     refreshRehabSessions,
@@ -33,12 +36,16 @@ const ui = {
     fileIdx: 0,
     recallMode: false,
     showContext: false,
-    selectedMode: 'defense',
+    selectedMode: 'teachback',
     questionCount: 3,
     difficulty: 'standard',
     busyTask: null,
+    busyLabel: '',
     errorMessage: '',
     abortController: null,
+    editingTeachBack: false,
+    activeHunkKey: '',
+    pendingScrollHunkIdx: null,
     draftAnswers: new Map()
 };
 
@@ -57,6 +64,7 @@ function abortBusyTask() {
         ui.abortController = null;
     }
     ui.busyTask = null;
+    ui.busyLabel = '';
 }
 
 function showModal() {
@@ -152,10 +160,12 @@ function renderHeader() {
     const backBtn = el('rehab-back-deck-btn');
 
     if (ui.view === 'exam' && ui.session) {
-        if (titleEl) titleEl.textContent = ui.session.title || 'Rehab Exam';
+        const exam = activeExam();
+        const modeLabel = exam ? getExamModeLabel(exam.mode) : 'Choose Mode';
+        if (titleEl) titleEl.textContent = ui.session.title || 'Rehab Studio';
         if (subEl) {
             const count = (ui.session.files || []).length;
-            subEl.textContent = `${count} file${count === 1 ? '' : 's'} · Oral Defense`;
+            subEl.textContent = `${count} file${count === 1 ? '' : 's'} · ${modeLabel}`;
         }
         if (repoBadge) {
             const hasRepo = Boolean(ui.session.repository);
@@ -431,6 +441,12 @@ function buildDeckSessionRow(item) {
     diffSpan.innerHTML = `<span class="exec-stat-add">+${(item.added || 0).toLocaleString()}</span> <span class="exec-stat-del">-${(item.removed || 0).toLocaleString()}</span>`;
     meta.appendChild(diffSpan);
 
+    if (item.latestExam && item.latestExam.mode) {
+        const modeSpan = document.createElement('span');
+        modeSpan.className = 'text-gb-aquaAccent';
+        modeSpan.textContent = getExamModeLabel(item.latestExam.mode);
+        meta.appendChild(modeSpan);
+    }
     if (item.examCount > 0) {
         const attempts = document.createElement('span');
         attempts.textContent = `${item.examCount} attempt${item.examCount === 1 ? '' : 's'}`;
@@ -500,6 +516,9 @@ function openSessionInWorkbench(session) {
     ui.view = 'exam';
     ui.fileIdx = 0;
     ui.recallMode = false;
+    ui.editingTeachBack = false;
+    ui.activeHunkKey = '';
+    ui.pendingScrollHunkIdx = null;
     ui.errorMessage = '';
     const exams = Array.isArray(session.exams) ? session.exams : [];
     const latest = exams.length > 0 ? exams[exams.length - 1] : null;
@@ -643,11 +662,17 @@ function buildDiffPane() {
     pane.appendChild(pathStrip);
 
     const diffScroll = document.createElement('div');
+    diffScroll.id = 'rehab-diff-scroll';
     diffScroll.className = 'flex-1 min-h-0 overflow-auto relative bg-gb-codeBg';
     if (currentFile) {
         const diffEl = renderFileDiffElement(currentFile);
         if (ui.recallMode) diffEl.classList.add('rehab-diff-blurred');
         diffScroll.appendChild(diffEl);
+    }
+    if (ui.pendingScrollHunkIdx !== null) {
+        const targetHunk = ui.pendingScrollHunkIdx;
+        ui.pendingScrollHunkIdx = null;
+        requestAnimationFrame(() => scrollDiffToHunk(diffScroll, targetHunk));
     }
     if (ui.recallMode) {
         const veil = document.createElement('div');
@@ -695,10 +720,11 @@ function buildExamSetupPanel() {
             btn.type = 'button';
             btn.className = 'rehab-tool-btn';
             const score = ex.summary && typeof ex.summary.scorePercent === 'number' ? `${ex.summary.scorePercent}%` : 'in progress';
-            btn.textContent = `#${i + 1} · ${score}`;
+            btn.textContent = `#${i + 1} · ${getExamModeLabel(ex.mode)} · ${score}`;
             btn.onclick = () => {
                 ui.examId = ex.id;
                 ui.questionIdx = 0;
+                ui.editingTeachBack = false;
                 syncFileTabToActiveQuestion();
                 renderCurrentView();
             };
@@ -708,67 +734,89 @@ function buildExamSetupPanel() {
     }
 
     const modeHeading = document.createElement('div');
-    modeHeading.innerHTML = '<h3 class="text-sm font-bold text-gb-fgLightest">Choose Exam Mode</h3><p class="text-xs text-gb-fgDark mt-0.5">Oral Defense is ready now; Bug Hunt and Code Reconstruction plug into this same studio next.</p>';
+    modeHeading.innerHTML = '<h3 class="text-sm font-bold text-gb-fgLightest">Choose Rehab Mode</h3><p class="text-xs text-gb-fgDark mt-0.5">Pick an instant comprehension drill or a targeted exam mode. All modes work well on small models.</p>';
     wrap.appendChild(modeHeading);
 
-    const modeGrid = document.createElement('div');
-    modeGrid.className = 'flex flex-col gap-2.5';
-    EXAM_MODES.forEach(mode => {
-        const card = document.createElement('button');
-        card.type = 'button';
-        card.disabled = !mode.available;
-        card.className = 'rehab-mode-card'
-            + (ui.selectedMode === mode.id && mode.available ? ' rehab-mode-card-active' : '')
-            + (!mode.available ? ' rehab-mode-card-soon' : '');
-        card.innerHTML = `<div class="flex items-center justify-between gap-2 w-full"><span class="flex items-center gap-2 font-bold text-sm text-gb-fgLightest"><i data-lucide="${mode.icon}" class="w-4 h-4 text-gb-aquaAccent"></i><span></span></span>${mode.available ? '<span class="rehab-pill rehab-pill-strong">Active</span>' : '<span class="rehab-pill rehab-pill-neutral">Coming next</span>'}</div><p class="text-xs text-gb-fgDark text-left leading-relaxed mt-1"></p>`;
-        card.querySelector('span span').textContent = mode.label;
-        card.querySelector('p').textContent = mode.description;
-        if (mode.available) {
-            card.onclick = () => {
-                ui.selectedMode = mode.id;
-                renderCurrentView();
-            };
-        }
-        modeGrid.appendChild(card);
+    const groupsWrap = document.createElement('div');
+    groupsWrap.className = 'flex flex-col gap-3.5';
+    MODE_GROUPS.forEach(group => {
+        const modesInGroup = EXAM_MODES.filter(m => m.group === group.id);
+        if (modesInGroup.length === 0) return;
+        const sec = document.createElement('div');
+        sec.className = 'flex flex-col gap-1.5';
+        const gHead = document.createElement('div');
+        gHead.className = 'text-[10px] font-bold uppercase tracking-wider text-gb-fgDark';
+        gHead.textContent = group.label;
+        sec.appendChild(gHead);
+
+        const grid = document.createElement('div');
+        grid.className = 'rehab-mode-grid';
+        modesInGroup.forEach(mode => {
+            const card = document.createElement('button');
+            card.type = 'button';
+            card.disabled = !mode.available;
+            card.className = 'rehab-mode-tile'
+                + (ui.selectedMode === mode.id && mode.available ? ' rehab-mode-tile-active' : '')
+                + (!mode.available ? ' rehab-mode-tile-soon' : '');
+            const pillHtml = mode.available
+                ? (mode.instant ? '<span class="rehab-pill rehab-pill-strong">Instant</span>' : '<span class="rehab-pill rehab-pill-partial">LLM Gen</span>')
+                : `<span class="rehab-pill rehab-pill-neutral">${mode.batchLabel || 'Soon'}</span>`;
+            card.innerHTML = `<div class="flex items-center justify-between gap-2 w-full"><span class="flex items-center gap-1.5 font-bold text-xs text-gb-fgLightest min-w-0"><i data-lucide="${mode.icon}" class="w-3.5 h-3.5 text-gb-aquaAccent shrink-0"></i><span class="truncate"></span></span>${pillHtml}</div><p class="text-[11px] text-gb-fgDark text-left leading-snug mt-1"></p>`;
+            card.querySelector('span span').textContent = mode.label;
+            card.querySelector('p').textContent = mode.description;
+            if (mode.available) {
+                card.onclick = () => {
+                    ui.selectedMode = mode.id;
+                    ui.errorMessage = '';
+                    renderCurrentView();
+                };
+            }
+            grid.appendChild(card);
+        });
+        sec.appendChild(grid);
+        groupsWrap.appendChild(sec);
     });
-    wrap.appendChild(modeGrid);
+    wrap.appendChild(groupsWrap);
 
-    const configRow = document.createElement('div');
-    configRow.className = 'grid grid-cols-2 gap-3 bg-gb-bgDarkest border border-gb-bgLight2 rounded-lg p-3.5';
+    const chosenMode = getExamMode(ui.selectedMode);
+    if (chosenMode.id === 'defense') {
+        const configRow = document.createElement('div');
+        configRow.className = 'grid grid-cols-2 gap-3 bg-gb-bgDarkest border border-gb-bgLight2 rounded-lg p-3.5';
 
-    const countCol = document.createElement('div');
-    countCol.className = 'flex flex-col gap-1.5';
-    countCol.innerHTML = '<span class="text-[11px] font-bold uppercase tracking-wider text-gb-fgDark">Questions</span>';
-    const countBtns = document.createElement('div');
-    countBtns.className = 'flex gap-1.5';
-    [2, 3, 4].forEach(n => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'prune-chip flex-1' + (ui.questionCount === n ? ' prune-chip-active' : '');
-        b.textContent = String(n);
-        b.onclick = () => { ui.questionCount = n; renderCurrentView(); };
-        countBtns.appendChild(b);
-    });
-    countCol.appendChild(countBtns);
+        const countCol = document.createElement('div');
+        countCol.className = 'flex flex-col gap-1.5';
+        countCol.innerHTML = '<span class="text-[11px] font-bold uppercase tracking-wider text-gb-fgDark">Questions</span>';
+        const countBtns = document.createElement('div');
+        countBtns.className = 'flex gap-1.5';
+        [2, 3, 4].forEach(n => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'prune-chip flex-1' + (ui.questionCount === n ? ' prune-chip-active' : '');
+            b.textContent = String(n);
+            b.onclick = () => { ui.questionCount = n; renderCurrentView(); };
+            countBtns.appendChild(b);
+        });
+        countCol.appendChild(countBtns);
 
-    const diffCol = document.createElement('div');
-    diffCol.className = 'flex flex-col gap-1.5';
-    diffCol.innerHTML = '<span class="text-[11px] font-bold uppercase tracking-wider text-gb-fgDark">Strictness</span>';
-    const diffBtns = document.createElement('div');
-    diffBtns.className = 'flex gap-1.5';
-    [['standard', 'Standard'], ['strict', 'Strict']].forEach(([val, lbl]) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'prune-chip flex-1' + (ui.difficulty === val ? ' prune-chip-active' : '');
-        b.textContent = lbl;
-        b.onclick = () => { ui.difficulty = val; renderCurrentView(); };
-        diffBtns.appendChild(b);
-    });
-    diffCol.appendChild(diffBtns);
+        const diffCol = document.createElement('div');
+        diffCol.className = 'flex flex-col gap-1.5';
+        diffCol.innerHTML = '<span class="text-[11px] font-bold uppercase tracking-wider text-gb-fgDark">Strictness</span>';
+        const diffBtns = document.createElement('div');
+        diffBtns.className = 'flex gap-1.5';
+        [['standard', 'Standard'], ['strict', 'Strict']].forEach(([val, lbl]) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'prune-chip flex-1' + (ui.difficulty === val ? ' prune-chip-active' : '');
+            b.textContent = lbl;
+            b.onclick = () => { ui.difficulty = val; renderCurrentView(); };
+            diffBtns.appendChild(b);
+        });
+        diffCol.appendChild(diffBtns);
 
-    configRow.appendChild(countCol);
-    configRow.appendChild(diffCol);
-    wrap.appendChild(configRow);
+        configRow.appendChild(countCol);
+        configRow.appendChild(diffCol);
+        wrap.appendChild(configRow);
+    }
 
     if (ui.errorMessage) {
         const err = document.createElement('div');
@@ -783,16 +831,18 @@ function buildExamSetupPanel() {
     const genBtn = document.createElement('button');
     genBtn.type = 'button';
     const modelId = resolveRehabModel();
-    genBtn.disabled = ui.busyTask !== null || !modelId;
+    genBtn.disabled = ui.busyTask !== null || (!chosenMode.instant && !modelId);
     genBtn.className = 'flex-1 py-2.5 px-4 rounded-lg bg-gb-blue hover:bg-gb-blueAccent text-gb-bgDarkest font-bold text-sm flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed';
     if (ui.busyTask === 'generating') {
-        genBtn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Examiner is writing questions...';
-    } else if (!modelId) {
+        genBtn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Examiner is preparing session...';
+    } else if (!chosenMode.instant && !modelId) {
         genBtn.textContent = 'No Examiner model available';
+    } else if (chosenMode.instant) {
+        genBtn.innerHTML = `<i data-lucide="${chosenMode.icon}" class="w-4 h-4"></i> Start ${chosenMode.label}`;
     } else {
-        genBtn.innerHTML = '<i data-lucide="sparkles" class="w-4 h-4"></i> Generate Oral Defense Exam';
+        genBtn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i> Generate ${chosenMode.label}`;
     }
-    genBtn.onclick = handleGenerateExam;
+    genBtn.onclick = handleStartSelectedMode;
     ctaRow.appendChild(genBtn);
 
     if (ui.busyTask === 'generating') {
@@ -811,10 +861,34 @@ function buildExamSetupPanel() {
     return wrap;
 }
 
-async function handleGenerateExam() {
+async function handleStartSelectedMode() {
+    if (!ui.session) return;
+    const mode = getExamMode(ui.selectedMode);
     const modelId = resolveRehabModel();
-    if (!modelId || !ui.session) return;
     ui.errorMessage = '';
+
+    if (mode.id === 'teachback' || mode.id === 'hunk_signoff') {
+        const exam = mode.id === 'teachback'
+            ? createTeachBackExam(modelId)
+            : createHunkSignoffExam(ui.session, modelId);
+        ui.busyTask = 'saving';
+        renderCurrentView();
+        try {
+            ui.session.exams = (ui.session.exams || []).concat([exam]);
+            ui.session = await saveRehabSession(ui.session);
+            ui.examId = exam.id;
+            ui.editingTeachBack = false;
+            ui.activeHunkKey = '';
+        } catch (e) {
+            ui.errorMessage = e.message || 'Could not start rehab session.';
+        } finally {
+            ui.busyTask = null;
+            renderCurrentView();
+        }
+        return;
+    }
+
+    if (!modelId) return;
     ui.busyTask = 'generating';
     ui.abortController = new AbortController();
     renderCurrentView();
@@ -849,7 +923,73 @@ async function handleGenerateExam() {
     }
 }
 
+function createModeContext() {
+    return {
+        getSession: () => ui.session,
+        resolveModel: (fallback) => resolveRehabModel() || fallback || null,
+        isBusy: () => ui.busyTask !== null,
+        getBusyTask: () => ui.busyTask,
+        getBusyLabel: () => ui.busyLabel,
+        setBusyLabel: (label) => { ui.busyLabel = label; renderCurrentView(); },
+        startBusy: (task, label = '') => {
+            ui.errorMessage = '';
+            ui.busyTask = task;
+            ui.busyLabel = label;
+            ui.abortController = new AbortController();
+            renderCurrentView();
+            return ui.abortController.signal;
+        },
+        endBusy: () => {
+            ui.busyTask = null;
+            ui.busyLabel = '';
+            ui.abortController = null;
+            renderCurrentView();
+        },
+        cancelBusy: () => {
+            abortBusyTask();
+            renderCurrentView();
+        },
+        getError: () => ui.errorMessage,
+        setError: (msg) => { ui.errorMessage = msg || ''; },
+        getDraft: (key, fallback = '') => (ui.draftAnswers.has(key) ? ui.draftAnswers.get(key) : fallback),
+        setDraft: (key, val) => ui.draftAnswers.set(key, val),
+        clearDraft: (key) => ui.draftAnswers.delete(key),
+        isEditingTeachBack: () => ui.editingTeachBack,
+        setEditingTeachBack: (v) => { ui.editingTeachBack = Boolean(v); },
+        getActiveHunkKey: () => ui.activeHunkKey,
+        focusHunk: (fileIndex, hunkIndex, hunkKey = '', opts = {}) => {
+            const changedFile = ui.fileIdx !== fileIndex;
+            ui.fileIdx = fileIndex;
+            ui.activeHunkKey = hunkKey;
+            ui.recallMode = false;
+            if (opts.skipRerender && !changedFile) {
+                scrollDiffToHunk(el('rehab-diff-scroll'), hunkIndex);
+                return;
+            }
+            ui.pendingScrollHunkIdx = hunkIndex;
+            renderCurrentView();
+        },
+        openModePicker: () => {
+            abortBusyTask();
+            ui.examId = null;
+            ui.errorMessage = '';
+            ui.editingTeachBack = false;
+            renderCurrentView();
+        },
+        saveSession: async () => {
+            ui.session = await saveRehabSession(ui.session);
+        },
+        render: () => renderCurrentView()
+    };
+}
+
 function buildActiveExamPanel(exam) {
+    if (exam.mode === 'teachback') {
+        return renderTeachBackWorkPane(exam, createModeContext());
+    }
+    if (exam.mode === 'hunk_signoff') {
+        return renderHunkSignoffWorkPane(exam, createModeContext());
+    }
     const wrap = document.createElement('div');
     wrap.className = 'flex-1 min-h-0 flex flex-col';
 
@@ -890,7 +1030,7 @@ function buildActiveExamPanel(exam) {
     const freshBtn = document.createElement('button');
     freshBtn.type = 'button';
     freshBtn.className = 'rehab-tool-btn';
-    freshBtn.innerHTML = '<i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i> Fresh Exam';
+    freshBtn.innerHTML = '<i data-lucide="layout-grid" class="w-3.5 h-3.5"></i> Modes';
     freshBtn.disabled = ui.busyTask !== null;
     freshBtn.onclick = () => {
         ui.examId = null;

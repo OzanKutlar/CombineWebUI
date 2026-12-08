@@ -26,7 +26,20 @@ REHAB_CATEGORIES = (
     "api-contract",
     "architecture",
 )
-VALID_MODES = frozenset(("defense", "bughunt", "reconstruct", "mixed"))
+VALID_MODES = frozenset((
+    "defense",
+    "teachback",
+    "hunk_signoff",
+    "pr_review",
+    "spotlight",
+    "cloze",
+    "contract_cloze",
+    "tracer",
+    "dataflow",
+    "bughunt",
+    "reconstruct",
+    "mixed",
+))
 VALID_VERDICTS = frozenset(("strong", "partial", "missed"))
 VALID_ACTIONS = frozenset(("create", "modify", "delete", "command"))
 VALID_DIFFICULTIES = frozenset(("standard", "strict"))
@@ -42,6 +55,9 @@ MAX_FOLLOWUPS_PER_QUESTION = 30
 MAX_MISSED_POINTS = 10
 MAX_TITLE_CHARS = 240
 MAX_TEXT_CHARS = 16000
+MAX_DATA_DEPTH = 6
+MAX_DATA_KEYS = 80
+MAX_DATA_LIST_ITEMS = 120
 
 
 def sanitize_rehab_id(raw_id) -> str:
@@ -216,6 +232,171 @@ def compute_exam_summary(questions: list[dict]) -> dict:
     }
 
 
+def _clean_data_value(value, depth: int = 0):
+    if depth > MAX_DATA_DEPTH:
+        return None
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        return value[:MAX_TEXT_CHARS]
+    if isinstance(value, list):
+        out = []
+        for item in value[:MAX_DATA_LIST_ITEMS]:
+            cleaned = _clean_data_value(item, depth + 1)
+            if cleaned is not None or item is None:
+                out.append(cleaned)
+        return out
+    if isinstance(value, dict):
+        out = {}
+        count = 0
+        for key, item in value.items():
+            if count >= MAX_DATA_KEYS:
+                break
+            if not isinstance(key, str) or not key:
+                continue
+            clean_key = key[:120]
+            out[clean_key] = _clean_data_value(item, depth + 1)
+            count += 1
+        return out
+    return None
+
+
+def _clean_exam_data(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = _clean_data_value(raw, depth=0)
+    return cleaned if isinstance(cleaned, dict) else {}
+
+
+def _clean_weak_tags(raw_tags) -> list[str]:
+    if not isinstance(raw_tags, list):
+        return []
+    out = []
+    for item in raw_tags[:len(REHAB_CATEGORIES)]:
+        tag = str(item or "").strip().lower()
+        if tag in REHAB_CATEGORIES and tag not in out:
+            out.append(tag)
+    return out
+
+
+def _summarize_verdict_items(items: list, verdict_getter, category_getter) -> dict:
+    strong = 0
+    partial = 0
+    missed = 0
+    weak_tags = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        verdict = str(verdict_getter(item) or "").strip().lower()
+        if verdict == "strong":
+            strong += 1
+        elif verdict == "partial":
+            partial += 1
+            tag = str(category_getter(item) or "").strip().lower()
+            if tag in REHAB_CATEGORIES and tag not in weak_tags:
+                weak_tags.append(tag)
+        elif verdict == "missed":
+            missed += 1
+            tag = str(category_getter(item) or "").strip().lower()
+            if tag in REHAB_CATEGORIES and tag not in weak_tags:
+                weak_tags.append(tag)
+    answered = strong + partial + missed
+    total = len(items)
+    score_pct = round(((strong * 2 + partial) / (answered * 2)) * 100) if answered > 0 else None
+    return {
+        "strong": strong,
+        "partial": partial,
+        "missed": missed,
+        "answered": answered,
+        "total": total,
+        "scorePercent": score_pct,
+        "weakTags": weak_tags,
+    }
+
+
+def _clean_fallback_summary(raw_summary) -> dict:
+    if not isinstance(raw_summary, dict):
+        return {"strong": 0, "partial": 0, "missed": 0, "answered": 0, "total": 0, "scorePercent": None, "weakTags": []}
+    strong = _clean_int_or_none(raw_summary.get("strong")) or 0
+    partial = _clean_int_or_none(raw_summary.get("partial")) or 0
+    missed = _clean_int_or_none(raw_summary.get("missed")) or 0
+    answered = _clean_int_or_none(raw_summary.get("answered")) or (strong + partial + missed)
+    total = _clean_int_or_none(raw_summary.get("total")) or answered
+    raw_pct = raw_summary.get("scorePercent")
+    score_pct = None
+    if isinstance(raw_pct, (int, float)) and not isinstance(raw_pct, bool):
+        score_pct = max(0, min(100, int(round(raw_pct))))
+    elif answered > 0:
+        score_pct = round(((strong * 2 + partial) / (answered * 2)) * 100)
+    return {
+        "strong": strong,
+        "partial": partial,
+        "missed": missed,
+        "answered": answered,
+        "total": total,
+        "scorePercent": score_pct,
+        "weakTags": _clean_weak_tags(raw_summary.get("weakTags")),
+    }
+
+
+def compute_exam_summary_for_mode(mode: str, questions: list[dict], data: dict, raw_summary) -> dict:
+    if mode == "defense" or questions:
+        return compute_exam_summary(questions)
+    if mode == "teachback":
+        audit = data.get("audit") if isinstance(data.get("audit"), dict) else None
+        if audit is None:
+            return {"strong": 0, "partial": 0, "missed": 0, "answered": 0, "total": 1, "scorePercent": None, "weakTags": []}
+        verdict = str(audit.get("verdict") or "partial").strip().lower()
+        if verdict not in VALID_VERDICTS:
+            verdict = "partial"
+        raw_pct = audit.get("scorePercent")
+        if isinstance(raw_pct, (int, float)) and not isinstance(raw_pct, bool):
+            score_pct = max(0, min(100, int(round(raw_pct))))
+        else:
+            score_pct = 90 if verdict == "strong" else (60 if verdict == "partial" else 25)
+        return {
+            "strong": 1 if verdict == "strong" else 0,
+            "partial": 1 if verdict == "partial" else 0,
+            "missed": 1 if verdict == "missed" else 0,
+            "answered": 1,
+            "total": 1,
+            "scorePercent": score_pct,
+            "weakTags": _clean_weak_tags(audit.get("weakTags")),
+        }
+    if mode == "hunk_signoff":
+        hunks = data.get("hunks") if isinstance(data.get("hunks"), list) else []
+        return _summarize_verdict_items(
+            hunks,
+            lambda item: (item.get("grade") or {}).get("verdict") if isinstance(item.get("grade"), dict) else "",
+            lambda item: (item.get("grade") or {}).get("category") if isinstance(item.get("grade"), dict) else "",
+        )
+    if mode in ("cloze", "contract_cloze"):
+        blanks = data.get("blanks") if isinstance(data.get("blanks"), list) else []
+        return _summarize_verdict_items(
+            blanks,
+            lambda item: item.get("verdict") or "",
+            lambda item: item.get("category") or "",
+        )
+    if mode == "tracer":
+        cases = data.get("cases") if isinstance(data.get("cases"), list) else []
+        return _summarize_verdict_items(
+            cases,
+            lambda item: (item.get("grade") or {}).get("verdict") if isinstance(item.get("grade"), dict) else "",
+            lambda item: item.get("category") or "control-flow",
+        )
+    if mode == "dataflow":
+        stages = data.get("stages") if isinstance(data.get("stages"), list) else []
+        blank_stages = [s for s in stages if isinstance(s, dict) and s.get("blanked", True)]
+        return _summarize_verdict_items(
+            blank_stages,
+            lambda item: (item.get("grade") or {}).get("verdict") if isinstance(item.get("grade"), dict) else "",
+            lambda item: "data-flow",
+        )
+    return _clean_fallback_summary(raw_summary)
+
+
 def _clean_exam(raw, index: int, now_ms: int) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -231,9 +412,13 @@ def _clean_exam(raw, index: int, now_ms: int) -> dict | None:
         cleaned = _clean_question(item, q_idx)
         if cleaned is not None:
             questions.append(cleaned)
-    summary = compute_exam_summary(questions)
-    all_graded = len(questions) > 0 and summary["answered"] >= len(questions)
-    status = "completed" if (raw.get("status") == "completed" or all_graded) else "in_progress"
+    data = _clean_exam_data(raw.get("data"))
+    summary = compute_exam_summary_for_mode(mode, questions, data, raw.get("summary"))
+    auto_complete = summary["total"] > 0 and summary["answered"] >= summary["total"]
+    if mode in ("pr_review", "spotlight"):
+        status = "completed" if raw.get("status") == "completed" else "in_progress"
+    else:
+        status = "completed" if (raw.get("status") == "completed" or auto_complete) else "in_progress"
     created_at = _clean_timestamp(raw.get("createdAt"), now_ms)
     completed_at = _clean_timestamp(raw.get("completedAt"), now_ms) if status == "completed" else None
     exam_id = sanitize_rehab_id(raw.get("id")) or f"exam_{now_ms}_{index + 1}"
@@ -246,6 +431,7 @@ def _clean_exam(raw, index: int, now_ms: int) -> dict | None:
         "completedAt": completed_at,
         "status": status,
         "questions": questions,
+        "data": data,
         "summary": summary,
     }
 
@@ -521,12 +707,18 @@ def _aggregate_stats(sessions: list[dict]) -> dict:
                 score = summary.get("scorePercent")
                 if isinstance(score, int):
                     scores.append(score)
-            for q in exam.get("questions") or []:
-                grade = q.get("grade") if isinstance(q, dict) else None
-                if not isinstance(grade, dict):
-                    continue
-                if grade.get("verdict") in ("partial", "missed"):
-                    tag = q.get("category")
+            exam_questions = exam.get("questions") or []
+            if exam_questions:
+                for q in exam_questions:
+                    grade = q.get("grade") if isinstance(q, dict) else None
+                    if not isinstance(grade, dict):
+                        continue
+                    if grade.get("verdict") in ("partial", "missed"):
+                        tag = q.get("category")
+                        if tag in REHAB_CATEGORIES:
+                            weak_counts[tag] = weak_counts.get(tag, 0) + 1
+            else:
+                for tag in summary.get("weakTags") or []:
                     if tag in REHAB_CATEGORIES:
                         weak_counts[tag] = weak_counts.get(tag, 0) + 1
     avg_score = round(sum(scores) / len(scores)) if scores else None

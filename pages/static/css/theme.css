@@ -2806,3 +2806,97 @@ body {
     background: rgb(var(--gb-red-accent) / 0.14);
     color: rgb(var(--gb-red-accent));
 }
+
+.rehab-mode-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+    gap: 8px;
+}
+
+.rehab-mode-tile {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    padding: 10px 11px;
+    border-radius: 9px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.rehab-mode-tile:hover:not(:disabled) {
+    border-color: rgb(var(--gb-blue-accent));
+    background: rgb(var(--gb-bg-light-1));
+}
+
+.rehab-mode-tile-active {
+    border-color: rgb(var(--gb-purple-accent));
+    background: rgb(var(--gb-purple-accent) / 0.12);
+    box-shadow: inset 0 0 0 1px rgb(var(--gb-purple-accent) / 0.35);
+}
+
+.rehab-mode-tile-soon {
+    opacity: 0.52;
+    cursor: not-allowed;
+    border-style: dashed;
+}
+
+.rehab-bucket {
+    border-radius: 10px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    padding: 11px 13px;
+}
+
+.rehab-bucket-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.rehab-bucket-nailed {
+    border-color: rgb(var(--gb-green-accent) / 0.4);
+    background: rgb(var(--gb-green-accent) / 0.08);
+}
+
+.rehab-bucket-nailed .rehab-bucket-head {
+    color: rgb(var(--gb-green-accent));
+}
+
+.rehab-bucket-misconception {
+    border-color: rgb(var(--gb-red-accent) / 0.4);
+    background: rgb(var(--gb-red-accent) / 0.08);
+}
+
+.rehab-bucket-misconception .rehab-bucket-head {
+    color: rgb(var(--gb-red-accent));
+}
+
+.rehab-bucket-blindspot {
+    border-color: rgb(var(--gb-yellow-accent) / 0.4);
+    background: rgb(var(--gb-yellow-accent) / 0.08);
+}
+
+.rehab-bucket-blindspot .rehab-bucket-head {
+    color: rgb(var(--gb-yellow-accent));
+}
+
+.rehab-hunk-card {
+    border-radius: 10px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    padding: 11px 12px;
+    transition: border-color 0.15s ease;
+}
+
+.rehab-hunk-card:hover {
+    border-color: rgb(var(--gb-bg-light-3));
+}
+
+.rehab-hunk-card-active {
+    border-color: rgb(var(--gb-blue-accent));
+    box-shadow: 0 0 0 1px rgb(var(--gb-blue-accent) / 0.35);
+}

@@ -122,3 +122,87 @@ def test_rehab_inbox_ingestion_and_malformed_quarantine(isolated_rehab_dirs):
     assert data["sessions"][0]["status"] == "untested"
     assert not valid_drop.exists()
     assert (inbox_dir / "broken.json.bad").exists()
+
+
+def test_rehab_teachback_and_hunk_signoff_persistence(isolated_rehab_dirs):
+    client = TestClient(app)
+    payload = {
+        "title": "Harden session cleanup",
+        "files": [
+            {
+                "path": "store.py",
+                "action": "modify",
+                "hunks": [
+                    {"search": "items = load()", "replace": "items = load() or []"},
+                    {"search": "save(items)", "replace": "if items:\n    save(items)"},
+                ],
+                "added": 3,
+                "removed": 2,
+            }
+        ],
+    }
+    sid = client.post("/v1/rehab/intake", json=payload).json()["session"]["id"]
+    session = client.get(f"/v1/rehab/sessions/{sid}").json()
+
+    session["exams"] = [
+        {
+            "id": "exam_tb_1",
+            "mode": "teachback",
+            "model": "small-local",
+            "data": {
+                "explanation": "Defaults load() to empty list and skips saving empty lists.",
+                "audit": {
+                    "verdict": "strong",
+                    "scorePercent": 92,
+                    "nailed": ["Caught fallback to []", "Caught skip-save guard"],
+                    "misconceptions": [],
+                    "blindSpots": [],
+                    "weakTags": [],
+                },
+            },
+        },
+        {
+            "id": "exam_hs_1",
+            "mode": "hunk_signoff",
+            "model": "small-local",
+            "data": {
+                "hunks": [
+                    {
+                        "id": "H1",
+                        "filePath": "store.py",
+                        "hunkIndex": 0,
+                        "note": "Prevents None from load()",
+                        "grade": {"verdict": "strong", "feedback": "Accurate.", "category": "error-handling"},
+                    },
+                    {
+                        "id": "H2",
+                        "filePath": "store.py",
+                        "hunkIndex": 1,
+                        "note": "Always saves items",
+                        "grade": {"verdict": "missed", "feedback": "It only saves when non-empty.", "category": "control-flow"},
+                    },
+                ]
+            },
+        },
+    ]
+    saved = client.put(f"/v1/rehab/sessions/{sid}", json=session).json()["session"]
+    tb = saved["exams"][0]
+    hs = saved["exams"][1]
+
+    assert tb["status"] == "completed"
+    assert tb["summary"]["scorePercent"] == 92
+    assert tb["summary"]["strong"] == 1
+    assert hs["status"] == "completed"
+    assert hs["summary"]["scorePercent"] == 50
+    assert hs["summary"]["weakTags"] == ["control-flow"]
+
+    listed = client.get("/v1/rehab/sessions").json()
+    assert listed["stats"]["completedExams"] == 2
+    assert listed["stats"]["avgScore"] == 71
+    assert listed["stats"]["weakTags"] == [{"tag": "control-flow", "count": 1}]
+
+
+def test_clean_exam_data_enforces_depth_bounds():
+    nested = {"a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": "too deep"}}}}}}}}
+    cleaned = rehab._clean_exam_data(nested)
+    assert cleaned["a"]["b"]["c"]["d"]["e"]["f"]["g"] is None

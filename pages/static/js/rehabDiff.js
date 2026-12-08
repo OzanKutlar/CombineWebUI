@@ -219,6 +219,7 @@ export function renderFileDiffElement(fileEntry, options = {}) {
         const hunk = hunks[h];
         const headerRow = document.createElement('div');
         headerRow.className = 'rehab-diff-hunk';
+        headerRow.dataset.hunkIndex = String(h);
         headerRow.textContent = hunk.header;
         wrap.appendChild(headerRow);
 
@@ -300,6 +301,78 @@ export function buildExaminerDiffDigest(session, maxChars = REHAB_MAX_DIGEST_CHA
         used += block.length + 2;
     }
     return parts.join('\n\n');
+}
+
+export function scrollDiffToHunk(container, hunkIndex) {
+    if (!container || typeof hunkIndex !== 'number') return;
+    const target = container.querySelector(`.rehab-diff-hunk[data-hunk-index="${hunkIndex}"]`);
+    if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+}
+
+/**
+ * Enumerates every diff hunk across all files in a session (bounded) so modes
+ * like Hunk-by-Hunk Sign-Off and Line Spotlight can index and track coverage.
+ */
+export function enumerateSessionHunks(session, maxTotal = 60) {
+    if (!session || !Array.isArray(session.files)) return [];
+    const out = [];
+    for (let fIdx = 0; fIdx < session.files.length; fIdx++) {
+        const file = session.files[fIdx];
+        const hunks = buildFileDiffHunks(file);
+        for (let hIdx = 0; hIdx < hunks.length; hIdx++) {
+            if (out.length >= maxTotal) return out;
+            const hunk = hunks[hIdx];
+            let added = 0;
+            let removed = 0;
+            let preview = '';
+            for (let i = 0; i < hunk.lines.length; i++) {
+                const line = hunk.lines[i];
+                if (line.type === 'add') {
+                    added++;
+                    if (!preview && line.text.trim()) preview = line.text.trim().slice(0, 120);
+                } else if (line.type === 'del') {
+                    removed++;
+                }
+            }
+            if (!preview && hunk.lines[0]) {
+                preview = (hunk.lines[0].text || '').trim().slice(0, 120);
+            }
+            out.push({
+                id: `H${out.length + 1}`,
+                fileIndex: fIdx,
+                filePath: file.path || `file_${fIdx + 1}`,
+                hunkIndex: hIdx,
+                header: hunk.header,
+                preview,
+                added,
+                removed
+            });
+        }
+    }
+    return out;
+}
+
+/** Builds a focused unified diff digest for a single hunk within one file. */
+export function buildSingleHunkDiffDigest(session, filePath, hunkIndex, maxChars = 6000) {
+    if (!session || !Array.isArray(session.files)) return '';
+    const normTarget = (filePath || '').replace(/\\/g, '/').trim().toLowerCase();
+    const file = session.files.find(f => (f.path || '').replace(/\\/g, '/').toLowerCase() === normTarget)
+        || session.files[0];
+    if (!file) return '';
+    const hunks = buildFileDiffHunks(file);
+    const safeIdx = Math.max(0, Math.min(Number(hunkIndex) || 0, Math.max(0, hunks.length - 1)));
+    const hunk = hunks[safeIdx];
+    if (!hunk) return '';
+    const lines = [`=== FILE: ${file.path} (${file.action || 'modify'}) ===`, hunk.header];
+    hunk.lines.forEach(line => {
+        const prefix = line.type === 'add' ? '+' : (line.type === 'del' ? '-' : ' ');
+        const num = line.newLine !== null ? line.newLine : (line.oldLine !== null ? line.oldLine : '');
+        lines.push(`${num ? String(num).padStart(4, ' ') : '    '} ${prefix}${line.text}`);
+    });
+    const text = lines.join('\n');
+    return text.length > maxChars ? text.slice(0, maxChars) + '\n... [truncated] ...' : text;
 }
 
 export function buildSingleFileDiffDigest(session, targetPath, maxChars = 12000) {
