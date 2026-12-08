@@ -250,3 +250,186 @@ export async function auditHunkSignoffItem(session, hunkEntry, modelId, options 
         missedDetail: typeof parsed.missedDetail === 'string' ? parsed.missedDetail.trim() : ''
     };
 }
+
+/* =========================================================================
+ * Mode: PR Reviewer ("Attack the Diff")
+ * ========================================================================= */
+
+export function createPrReviewExam(modelId) {
+    const now = Date.now();
+    return {
+        id: `exam_${now}`,
+        mode: 'pr_review',
+        model: modelId || '',
+        difficulty: 'standard',
+        createdAt: now,
+        completedAt: null,
+        status: 'in_progress',
+        questions: [],
+        data: {
+            threads: []
+        },
+        summary: {
+            strong: 0,
+            partial: 0,
+            missed: 0,
+            answered: 0,
+            total: 0,
+            scorePercent: null,
+            weakTags: []
+        }
+    };
+}
+
+/**
+ * Streams a concise PR-Author response to a reviewer comment pinned to one line.
+ */
+export async function replyAsPrAuthor(session, thread, userComment, modelId, options = {}) {
+    const hunkDiff = buildSingleHunkDiffDigest(session, thread.filePath, thread.hunkIndex, 7000);
+    const lineRef = thread.lineNum ? `line ${thread.lineNum}` : `hunk #${(thread.hunkIndex || 0) + 1}`;
+
+    const messages = [
+        {
+            role: 'system',
+            content: [
+                'You are the PR Author responding to a teammate\'s inline code review comment on a specific line in your diff.',
+                'Hard rules:',
+                '- Ground your response strictly in the diff hunk provided.',
+                '- If the reviewer caught a genuine bug, missing guard, or fragile assumption, concede it clearly (e.g. "Good catch — ...") and suggest the concise fix.',
+                '- If the code already handles it or there is a deliberate trade-off, point directly to the exact line/symbol that handles it.',
+                '- Keep replies direct and under ~140 words.'
+            ].join('\n')
+        },
+        {
+            role: 'user',
+            content: [
+                `Diff hunk (${thread.filePath}, ${lineRef}):\n${hunkDiff}`,
+                `Pinned line: ${thread.lineSign || ' '}${thread.lineText || ''}`
+            ].join('\n\n')
+        }
+    ];
+
+    const prior = Array.isArray(thread.messages) ? thread.messages.slice(-10) : [];
+    prior.forEach(turn => {
+        if (turn && (turn.role === 'user' || turn.role === 'assistant') && turn.content) {
+            messages.push({ role: turn.role, content: turn.content });
+        }
+    });
+    messages.push({ role: 'user', content: userComment });
+
+    return await streamCompletionMarkdown(modelId, messages, {
+        maxTokens: 1000,
+        signal: options.signal,
+        onDelta: options.onDelta
+    });
+}
+
+/* =========================================================================
+ * Mode: Line Spotlight (Click-to-Interrogate)
+ * ========================================================================= */
+
+export function createSpotlightExam(session, modelId) {
+    const now = Date.now();
+    const totalHunks = enumerateSessionHunks(session).length;
+    return {
+        id: `exam_${now}`,
+        mode: 'spotlight',
+        model: modelId || '',
+        difficulty: 'standard',
+        createdAt: now,
+        completedAt: null,
+        status: 'in_progress',
+        questions: [],
+        data: {
+            totalHunks,
+            exploredHunks: [],
+            entries: []
+        },
+        summary: {
+            strong: 0,
+            partial: 0,
+            missed: 0,
+            answered: 0,
+            total: totalHunks,
+            scorePercent: null,
+            weakTags: []
+        }
+    };
+}
+
+/**
+ * Verifies the developer's hypothesis about a single clicked line against its hunk.
+ */
+export async function verifyLineSpotlight(session, target, hypothesis, modelId, options = {}) {
+    const trimmed = typeof hypothesis === 'string' ? hypothesis.trim() : '';
+    if (!trimmed) throw new Error('Write what you think this line does first.');
+    const hunkDiff = buildSingleHunkDiffDigest(session, target.filePath, target.hunkIndex, 6500);
+
+    const systemPrompt = [
+        'You are a pragmatic senior engineer checking a developer\'s quick read of ONE highlighted line inside a diff hunk.',
+        'Verdicts:',
+        '- "strong": their explanation of this line\'s purpose/effect is accurate.',
+        '- "partial": mostly right, but misses an important nuance, branch, or side effect.',
+        '- "missed": inaccurate or backwards.',
+        `- Set category to EXACTLY one of: ${REHAB_CATEGORIES.join(', ')}.`,
+        '- Return ONLY pure JSON matching this exact shape:',
+        '{"verdict":"strong|partial|missed","category":"control-flow","feedback":"1-3 concise sentences responding to their read.","clarification":"One short concrete takeaway or edge case if relevant, else empty string."}'
+    ].join('\n');
+
+    const userContent = [
+        `Hunk diff (${target.filePath}):\n${hunkDiff}`,
+        `Highlighted line: ${target.lineSign || ' '}${target.lineText || ''}`,
+        `Developer\'s read: ${trimmed}`
+    ].join('\n\n');
+
+    const parsed = await requestCompletionJson(
+        modelId,
+        [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent }
+        ],
+        { maxTokens: 900, signal: options.signal }
+    );
+
+    return {
+        verdict: normalizeVerdict(parsed.verdict, 'partial'),
+        category: normalizeCategory(parsed.category),
+        feedback: (typeof parsed.feedback === 'string' && parsed.feedback.trim())
+            ? parsed.feedback.trim()
+            : 'No feedback returned.',
+        clarification: typeof parsed.clarification === 'string' ? parsed.clarification.trim() : ''
+    };
+}
+
+/**
+ * Streams a focused answer to a targeted probe on a single clicked diff line.
+ */
+export async function probeLineSpotlight(session, target, question, modelId, options = {}) {
+    const trimmed = typeof question === 'string' ? question.trim() : '';
+    if (!trimmed) throw new Error('Enter a question or pick a probe chip first.');
+    const hunkDiff = buildSingleHunkDiffDigest(session, target.filePath, target.hunkIndex, 6500);
+
+    const messages = [
+        {
+            role: 'system',
+            content: [
+                'You are a concise senior engineer answering a targeted question about ONE highlighted line in a code diff.',
+                'Be concrete, cite surrounding symbols in the hunk, and keep the answer under ~140 words.'
+            ].join('\n')
+        },
+        {
+            role: 'user',
+            content: [
+                `Hunk diff (${target.filePath}):\n${hunkDiff}`,
+                `Highlighted line: ${target.lineSign || ' '}${target.lineText || ''}`,
+                `Question: ${trimmed}`
+            ].join('\n\n')
+        }
+    ];
+
+    return await streamCompletionMarkdown(modelId, messages, {
+        maxTokens: 1000,
+        signal: options.signal,
+        onDelta: options.onDelta
+    });
+}

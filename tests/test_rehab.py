@@ -206,3 +206,79 @@ def test_clean_exam_data_enforces_depth_bounds():
     nested = {"a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": "too deep"}}}}}}}}
     cleaned = rehab._clean_exam_data(nested)
     assert cleaned["a"]["b"]["c"]["d"]["e"]["f"]["g"] is None
+
+
+def test_rehab_pr_review_and_spotlight_persistence(isolated_rehab_dirs):
+    client = TestClient(app)
+    payload = {
+        "title": "Add retry guard",
+        "files": [
+            {
+                "path": "net.py",
+                "action": "modify",
+                "hunks": [
+                    {"search": "fetch()", "replace": "for _ in range(3):\n    fetch()"},
+                ],
+                "added": 2,
+                "removed": 1,
+            }
+        ],
+    }
+    sid = client.post("/v1/rehab/intake", json=payload).json()["session"]["id"]
+    session = client.get(f"/v1/rehab/sessions/{sid}").json()
+
+    session["exams"] = [
+        {
+            "id": "exam_pr_1",
+            "mode": "pr_review",
+            "model": "small-local",
+            "status": "completed",
+            "data": {
+                "threads": [
+                    {
+                        "id": "T1",
+                        "filePath": "net.py",
+                        "hunkIndex": 0,
+                        "lineIndex": 1,
+                        "status": "flagged",
+                        "messages": [
+                            {"role": "user", "content": "No backoff between retries?"},
+                            {"role": "assistant", "content": "Real catch: retries hammer immediately."},
+                        ],
+                    }
+                ]
+            },
+        },
+        {
+            "id": "exam_sp_1",
+            "mode": "spotlight",
+            "model": "small-local",
+            "status": "completed",
+            "data": {
+                "totalHunks": 2,
+                "exploredHunks": ["0:0"],
+                "entries": [
+                    {
+                        "id": "S1",
+                        "kind": "verify",
+                        "filePath": "net.py",
+                        "hunkIndex": 0,
+                        "lineIndex": 1,
+                        "prompt": "Caps retries at 3 attempts",
+                        "grade": {"verdict": "strong", "category": "control-flow", "feedback": "Exact."},
+                    }
+                ],
+            },
+        },
+    ]
+    saved = client.put(f"/v1/rehab/sessions/{sid}", json=session).json()["session"]
+    pr_ex = saved["exams"][0]
+    sp_ex = saved["exams"][1]
+
+    assert pr_ex["status"] == "completed"
+    assert pr_ex["summary"]["scorePercent"] == 100
+    assert pr_ex["summary"]["strong"] == 1
+    assert sp_ex["status"] == "completed"
+    assert sp_ex["summary"]["scorePercent"] == 100
+    assert sp_ex["summary"]["answered"] == 1
+    assert sp_ex["summary"]["total"] == 2

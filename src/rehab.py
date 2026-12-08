@@ -394,6 +394,58 @@ def compute_exam_summary_for_mode(mode: str, questions: list[dict], data: dict, 
             lambda item: (item.get("grade") or {}).get("verdict") if isinstance(item.get("grade"), dict) else "",
             lambda item: "data-flow",
         )
+    if mode == "pr_review":
+        threads = data.get("threads") if isinstance(data.get("threads"), list) else []
+        valid_threads = [t for t in threads if isinstance(t, dict)]
+        replied = 0
+        open_only = 0
+        for t in valid_threads:
+            msgs = t.get("messages") if isinstance(t.get("messages"), list) else []
+            has_ai = any(isinstance(m, dict) and m.get("role") == "assistant" for m in msgs)
+            if has_ai:
+                replied += 1
+            else:
+                open_only += 1
+        total = len(valid_threads)
+        score_pct = round(((replied * 2 + open_only) / (total * 2)) * 100) if total > 0 else None
+        return {
+            "strong": replied,
+            "partial": open_only,
+            "missed": 0,
+            "answered": total,
+            "total": total,
+            "scorePercent": score_pct,
+            "weakTags": [],
+        }
+    if mode == "spotlight":
+        entries = data.get("entries") if isinstance(data.get("entries"), list) else []
+        verifications = [
+            e for e in entries
+            if isinstance(e, dict) and e.get("kind") == "verify" and isinstance(e.get("grade"), dict)
+        ]
+        explored = data.get("exploredHunks") if isinstance(data.get("exploredHunks"), list) else []
+        total_hunks = _clean_int_or_none(data.get("totalHunks")) or 0
+        if verifications:
+            summary = _summarize_verdict_items(
+                verifications,
+                lambda item: (item.get("grade") or {}).get("verdict") if isinstance(item.get("grade"), dict) else "",
+                lambda item: (item.get("grade") or {}).get("category") if isinstance(item.get("grade"), dict) else "",
+            )
+            if total_hunks > 0:
+                summary["answered"] = min(len(explored), total_hunks)
+                summary["total"] = total_hunks
+            return summary
+        explored_count = len(explored)
+        score_pct = min(100, round((explored_count / total_hunks) * 100)) if total_hunks > 0 and explored_count > 0 else None
+        return {
+            "strong": explored_count,
+            "partial": 0,
+            "missed": 0,
+            "answered": explored_count,
+            "total": total_hunks,
+            "scorePercent": score_pct,
+            "weakTags": [],
+        }
     return _clean_fallback_summary(raw_summary)
 
 

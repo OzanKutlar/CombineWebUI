@@ -194,10 +194,14 @@ export function buildFileDiffHunks(fileEntry) {
     return [];
 }
 
+export function makeDiffLineKey(filePath, hunkIndex, lineIndex) {
+    return `${filePath || ''}::${hunkIndex}:${lineIndex}`;
+}
+
 /**
  * Renders a unified line-numbered diff DOM block. Every code line is inserted
- * via textContent (never HTML). Optional `onLineClick(lineInfo)` prepares the
- * same renderer for Mode 2 (Bug Hunt).
+ * via textContent (never HTML). Supports interactive line clicking, active
+ * line highlights, inline pin markers, and explored-hunk badges.
  */
 export function renderFileDiffElement(fileEntry, options = {}) {
     const wrap = document.createElement('div');
@@ -212,15 +216,27 @@ export function renderFileDiffElement(fileEntry, options = {}) {
         return wrap;
     }
 
+    const filePath = options.filePath || fileEntry.path || '';
     const onLineClick = typeof options.onLineClick === 'function' ? options.onLineClick : null;
+    const selectedLineKey = typeof options.selectedLineKey === 'string' ? options.selectedLineKey : '';
+    const lineMarkers = options.lineMarkers instanceof Map ? options.lineMarkers : null;
+    const exploredHunks = options.exploredHunks instanceof Set ? options.exploredHunks : null;
     let renderedLines = 0;
 
     for (let h = 0; h < hunks.length; h++) {
         const hunk = hunks[h];
         const headerRow = document.createElement('div');
-        headerRow.className = 'rehab-diff-hunk';
+        headerRow.className = 'rehab-diff-hunk flex items-center justify-between gap-2';
         headerRow.dataset.hunkIndex = String(h);
-        headerRow.textContent = hunk.header;
+        const hText = document.createElement('span');
+        hText.textContent = hunk.header;
+        headerRow.appendChild(hText);
+        if (exploredHunks && exploredHunks.has(h)) {
+            const badge = document.createElement('span');
+            badge.className = 'rehab-hunk-explored';
+            badge.textContent = 'Explored';
+            headerRow.appendChild(badge);
+        }
         wrap.appendChild(headerRow);
 
         for (let i = 0; i < hunk.lines.length; i++) {
@@ -233,11 +249,24 @@ export function renderFileDiffElement(fileEntry, options = {}) {
             }
             renderedLines++;
             const line = hunk.lines[i];
+            const lineKey = makeDiffLineKey(filePath, h, i);
             const row = document.createElement('div');
             row.className = `rehab-diff-row rehab-diff-${line.type}`;
+            row.dataset.lineKey = lineKey;
+            if (selectedLineKey && selectedLineKey === lineKey) {
+                row.classList.add('rehab-diff-selected');
+            }
             if (onLineClick) {
                 row.classList.add('rehab-diff-clickable');
-                row.onclick = () => onLineClick({ hunkIndex: h, lineIndex: i, line, row });
+                row.onclick = () => onLineClick({
+                    lineKey,
+                    filePath,
+                    hunkIndex: h,
+                    hunkHeader: hunk.header,
+                    lineIndex: i,
+                    line,
+                    row
+                });
             }
 
             const oldNum = document.createElement('span');
@@ -260,6 +289,15 @@ export function renderFileDiffElement(fileEntry, options = {}) {
             row.appendChild(newNum);
             row.appendChild(sign);
             row.appendChild(code);
+
+            const marker = lineMarkers ? lineMarkers.get(lineKey) : null;
+            if (marker && marker.label) {
+                const pin = document.createElement('span');
+                pin.className = `rehab-line-pin rehab-line-pin-${marker.tone || 'info'}`;
+                pin.textContent = marker.label;
+                row.appendChild(pin);
+            }
+
             wrap.appendChild(row);
         }
     }
@@ -308,6 +346,17 @@ export function scrollDiffToHunk(container, hunkIndex) {
     const target = container.querySelector(`.rehab-diff-hunk[data-hunk-index="${hunkIndex}"]`);
     if (target && typeof target.scrollIntoView === 'function') {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+}
+
+export function scrollDiffToLine(container, lineKey) {
+    if (!container || !lineKey) return;
+    const rows = container.querySelectorAll('.rehab-diff-row[data-line-key]');
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i].dataset.lineKey === lineKey) {
+            rows[i].scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
+        }
     }
 }
 

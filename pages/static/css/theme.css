@@ -2900,3 +2900,106 @@ body {
     border-color: rgb(var(--gb-blue-accent));
     box-shadow: 0 0 0 1px rgb(var(--gb-blue-accent) / 0.35);
 }
+
+.rehab-diff-selected {
+    box-shadow: inset 3px 0 0 rgb(var(--gb-blue-accent));
+    background: rgb(var(--gb-blue-accent) / 0.22) !important;
+}
+
+.rehab-line-pin {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 16px;
+    padding: 0 5px;
+    margin: auto 0 auto 6px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.rehab-line-pin-info {
+    background: rgb(var(--gb-blue-accent) / 0.22);
+    color: rgb(var(--gb-blue-accent));
+    border: 1px solid rgb(var(--gb-blue-accent) / 0.5);
+}
+
+.rehab-line-pin-flag,
+.rehab-line-pin-missed {
+    background: rgb(var(--gb-red-accent) / 0.22);
+    color: rgb(var(--gb-red-accent));
+    border: 1px solid rgb(var(--gb-red-accent) / 0.5);
+}
+
+.rehab-line-pin-strong {
+    background: rgb(var(--gb-green-accent) / 0.22);
+    color: rgb(var(--gb-green-accent));
+    border: 1px solid rgb(var(--gb-green-accent) / 0.5);
+}
+
+.rehab-line-pin-partial {
+    background: rgb(var(--gb-yellow-accent) / 0.22);
+    color: rgb(var(--gb-yellow-accent));
+    border: 1px solid rgb(var(--gb-yellow-accent) / 0.5);
+}
+
+.rehab-hunk-explored {
+    padding: 0 6px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 700;
+    color: rgb(var(--gb-green-accent));
+    background: rgb(var(--gb-green-accent) / 0.14);
+    border: 1px solid rgb(var(--gb-green-accent) / 0.35);
+}
+
+.rehab-progress-track {
+    width: 84px;
+    height: 7px;
+    border-radius: 9999px;
+    background: rgb(var(--gb-bg-light-2));
+    overflow: hidden;
+}
+
+.rehab-progress-fill {
+    height: 100%;
+    background: rgb(var(--gb-aqua-accent));
+    border-radius: 9999px;
+    transition: width 0.2s ease;
+}
+
+.rehab-thread-card {
+    border-radius: 10px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+    padding: 11px 12px;
+}
+
+.rehab-thread-card-active {
+    border-color: rgb(var(--gb-blue-accent));
+    box-shadow: 0 0 0 1px rgb(var(--gb-blue-accent) / 0.35);
+}
+
+.rehab-probe-chip {
+    padding: 5px 9px;
+    border-radius: 9999px;
+    border: 1px solid rgb(var(--gb-purple-accent) / 0.4);
+    background: rgb(var(--gb-purple-accent) / 0.12);
+    color: rgb(var(--gb-purple-accent));
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.rehab-probe-chip:hover:not(:disabled) {
+    background: rgb(var(--gb-purple-accent) / 0.22);
+    border-color: rgb(var(--gb-purple-accent));
+}
+
+.rehab-probe-chip:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}

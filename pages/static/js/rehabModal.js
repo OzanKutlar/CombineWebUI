@@ -8,11 +8,22 @@ import { openModelModal } from './models.js';
 import { showConfirmModal } from './modals.js';
 import { formatMarkdown } from './message.js';
 import { resolveRehabModel, getRehabModelObj, isMeteredRehabModel } from './rehabModel.js';
-import { renderFileDiffElement, parseManualDiffOrPayload, scrollDiffToHunk } from './rehabDiff.js';
+import { renderFileDiffElement, parseManualDiffOrPayload, scrollDiffToHunk, scrollDiffToLine } from './rehabDiff.js';
 import { EXAM_MODES, MODE_GROUPS, getExamMode, getExamModeLabel } from './rehabModes.js';
 import { generateDefenseExam, gradeDefenseAnswer, askDefenseFollowup } from './rehabExaminer.js';
-import { createTeachBackExam, createHunkSignoffExam } from './rehabExaminerReview.js';
+import {
+    createTeachBackExam,
+    createHunkSignoffExam,
+    createPrReviewExam,
+    createSpotlightExam
+} from './rehabExaminerReview.js';
 import { renderTeachBackWorkPane, renderHunkSignoffWorkPane } from './rehabModeReview.js';
+import {
+    renderPrReviewWorkPane,
+    renderSpotlightWorkPane,
+    buildInteractiveLineMarkers,
+    buildExploredHunksSet
+} from './rehabModeInteractive.js';
 import {
     rehabState,
     refreshRehabSessions,
@@ -46,6 +57,9 @@ const ui = {
     editingTeachBack: false,
     activeHunkKey: '',
     pendingScrollHunkIdx: null,
+    pendingScrollLineKey: null,
+    selectedLine: null,
+    spotlightTab: 'verify',
     draftAnswers: new Map()
 };
 
@@ -519,6 +533,8 @@ function openSessionInWorkbench(session) {
     ui.editingTeachBack = false;
     ui.activeHunkKey = '';
     ui.pendingScrollHunkIdx = null;
+    ui.pendingScrollLineKey = null;
+    ui.selectedLine = null;
     ui.errorMessage = '';
     const exams = Array.isArray(session.exams) ? session.exams : [];
     const latest = exams.length > 0 ? exams[exams.length - 1] : null;
@@ -661,15 +677,54 @@ function buildDiffPane() {
     }
     pane.appendChild(pathStrip);
 
+    const exam = activeExam();
+    const isLineInteractive = exam && (exam.mode === 'pr_review' || exam.mode === 'spotlight');
+    if (isLineInteractive && !ui.recallMode) {
+        const hintBar = document.createElement('div');
+        hintBar.className = 'px-3 py-1 border-b border-gb-bgLight2 bg-gb-blueAccent/10 text-[11px] text-gb-blueAccent flex items-center gap-1.5 shrink-0';
+        hintBar.innerHTML = exam.mode === 'pr_review'
+            ? '<i data-lucide="mouse-pointer-click" class="w-3 h-3 shrink-0"></i> Click any diff line below to pin a PR review comment'
+            : '<i data-lucide="crosshair" class="w-3 h-3 shrink-0"></i> Click any diff line below to verify your read or probe it';
+        pane.appendChild(hintBar);
+    }
+
     const diffScroll = document.createElement('div');
     diffScroll.id = 'rehab-diff-scroll';
     diffScroll.className = 'flex-1 min-h-0 overflow-auto relative bg-gb-codeBg';
     if (currentFile) {
-        const diffEl = renderFileDiffElement(currentFile);
+        const diffOpts = { filePath: currentFile.path };
+        if (isLineInteractive) {
+            diffOpts.selectedLineKey = ui.selectedLine ? ui.selectedLine.lineKey : '';
+            diffOpts.lineMarkers = buildInteractiveLineMarkers(exam, currentFile.path);
+            if (exam.mode === 'spotlight') {
+                diffOpts.exploredHunks = buildExploredHunksSet(exam, safeIdx);
+            }
+            diffOpts.onLineClick = (info) => {
+                if (ui.busyTask !== null) return;
+                ui.selectedLine = {
+                    fileIndex: safeIdx,
+                    filePath: info.filePath,
+                    hunkIndex: info.hunkIndex,
+                    hunkHeader: info.hunkHeader,
+                    lineIndex: info.lineIndex,
+                    lineKey: info.lineKey,
+                    lineNum: info.line.newLine !== null ? info.line.newLine : info.line.oldLine,
+                    lineSign: info.line.type === 'add' ? '+' : (info.line.type === 'del' ? '-' : ' '),
+                    lineText: info.line.text
+                };
+                ui.errorMessage = '';
+                renderCurrentView();
+            };
+        }
+        const diffEl = renderFileDiffElement(currentFile, diffOpts);
         if (ui.recallMode) diffEl.classList.add('rehab-diff-blurred');
         diffScroll.appendChild(diffEl);
     }
-    if (ui.pendingScrollHunkIdx !== null) {
+    if (ui.pendingScrollLineKey) {
+        const targetLine = ui.pendingScrollLineKey;
+        ui.pendingScrollLineKey = null;
+        requestAnimationFrame(() => scrollDiffToLine(diffScroll, targetLine));
+    } else if (ui.pendingScrollHunkIdx !== null) {
         const targetHunk = ui.pendingScrollHunkIdx;
         ui.pendingScrollHunkIdx = null;
         requestAnimationFrame(() => scrollDiffToHunk(diffScroll, targetHunk));
@@ -867,10 +922,12 @@ async function handleStartSelectedMode() {
     const modelId = resolveRehabModel();
     ui.errorMessage = '';
 
-    if (mode.id === 'teachback' || mode.id === 'hunk_signoff') {
-        const exam = mode.id === 'teachback'
-            ? createTeachBackExam(modelId)
-            : createHunkSignoffExam(ui.session, modelId);
+    if (mode.id === 'teachback' || mode.id === 'hunk_signoff' || mode.id === 'pr_review' || mode.id === 'spotlight') {
+        let exam;
+        if (mode.id === 'teachback') exam = createTeachBackExam(modelId);
+        else if (mode.id === 'hunk_signoff') exam = createHunkSignoffExam(ui.session, modelId);
+        else if (mode.id === 'pr_review') exam = createPrReviewExam(modelId);
+        else exam = createSpotlightExam(ui.session, modelId);
         ui.busyTask = 'saving';
         renderCurrentView();
         try {
@@ -879,6 +936,7 @@ async function handleStartSelectedMode() {
             ui.examId = exam.id;
             ui.editingTeachBack = false;
             ui.activeHunkKey = '';
+            ui.selectedLine = null;
         } catch (e) {
             ui.errorMessage = e.message || 'Could not start rehab session.';
         } finally {
@@ -969,11 +1027,22 @@ function createModeContext() {
             ui.pendingScrollHunkIdx = hunkIndex;
             renderCurrentView();
         },
+        getSelectedLine: () => ui.selectedLine,
+        setSelectedLine: (sel) => { ui.selectedLine = sel; },
+        getSpotlightTab: () => ui.spotlightTab,
+        setSpotlightTab: (tab) => { ui.spotlightTab = tab; },
+        focusLine: (fileIndex, lineKey) => {
+            if (typeof fileIndex === 'number' && fileIndex >= 0) ui.fileIdx = fileIndex;
+            ui.recallMode = false;
+            ui.pendingScrollLineKey = lineKey;
+            renderCurrentView();
+        },
         openModePicker: () => {
             abortBusyTask();
             ui.examId = null;
             ui.errorMessage = '';
             ui.editingTeachBack = false;
+            ui.selectedLine = null;
             renderCurrentView();
         },
         saveSession: async () => {
@@ -989,6 +1058,12 @@ function buildActiveExamPanel(exam) {
     }
     if (exam.mode === 'hunk_signoff') {
         return renderHunkSignoffWorkPane(exam, createModeContext());
+    }
+    if (exam.mode === 'pr_review') {
+        return renderPrReviewWorkPane(exam, createModeContext());
+    }
+    if (exam.mode === 'spotlight') {
+        return renderSpotlightWorkPane(exam, createModeContext());
     }
     const wrap = document.createElement('div');
     wrap.className = 'flex-1 min-h-0 flex flex-col';

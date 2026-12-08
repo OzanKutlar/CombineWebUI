@@ -43,8 +43,8 @@ export const EXAM_MODES = Object.freeze([
         shortLabel: 'PR Review',
         icon: 'message-square-warning',
         instant: true,
-        available: false,
-        batchLabel: 'Batch 2',
+        available: true,
+        batchLabel: '',
         description: 'Click diff lines to leave inline review comments; the model plays the PR author defending or conceding each point.'
     },
     {
@@ -54,8 +54,8 @@ export const EXAM_MODES = Object.freeze([
         shortLabel: 'Spotlight',
         icon: 'crosshair',
         instant: true,
-        available: false,
-        batchLabel: 'Batch 2',
+        available: true,
+        batchLabel: '',
         description: 'Click any line to verify your hypothesis or probe what breaks if it changes, tracking hunks explored across the diff.'
     },
     {
