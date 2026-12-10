@@ -54,6 +54,50 @@ class ConfiguredEndpointTests(unittest.TestCase):
         self.assertEqual(sorted(m['id'] for m in models), ['Default-model', 'On-model'])
 
 
+class GenerationSettingsTests(unittest.TestCase):
+    def test_default_ui_preferences_include_generation_prefs(self):
+        from src.config import _default_ui_preferences
+        prefs = _default_ui_preferences()
+        self.assertEqual(prefs['generation_prefs'], {
+            'maxOutputTokens': 16384,
+            'maxThinkingTokens': None,
+            'reasoningEffort': ''
+        })
+
+    def test_create_chat_completions_forwards_output_and_thinking_fields(self):
+        captured = {}
+        fake_model = {
+            'id': 'claude-opus (Copilot)',
+            '_raw_model_id': 'claude-opus',
+            '_custom_endpoint': endpoint('Copilot'),
+            '_endpoint_name': 'Copilot'
+        }
+
+        async def fake_resolve(_model_id):
+            return fake_model
+
+        async def fake_complete(url, headers, body, endpoint_name):
+            captured.update({'url': url, 'body': body, 'endpoint_name': endpoint_name})
+            return {'choices': []}
+
+        payload = {
+            'model': 'claude-opus (Copilot)',
+            'messages': [{'role': 'user', 'content': 'Hi'}],
+            'stream': False,
+            'max_tokens': 32768,
+            'thinking': {'type': 'enabled', 'budget_tokens': 16000},
+            'reasoning_effort': 'high'
+        }
+        with mock.patch.object(endpoints, '_resolve_model', new=fake_resolve), \
+                mock.patch.object(endpoints, '_complete_once', new=fake_complete):
+            asyncio.run(endpoints.create_chat_completions(payload, stream=False))
+
+        self.assertEqual(captured['body']['model'], 'claude-opus')
+        self.assertEqual(captured['body']['max_tokens'], 32768)
+        self.assertEqual(captured['body']['thinking'], {'type': 'enabled', 'budget_tokens': 16000})
+        self.assertEqual(captured['body']['reasoning_effort'], 'high')
+
+
 @unittest.skipUnless(HAS_FASTAPI, 'FastAPI is not installed')
 class ProviderGroupTests(unittest.TestCase):
     def test_inactive_endpoint_adds_no_group(self):

@@ -9,6 +9,7 @@ export const STORAGE_KEY_THINKING_PREFS = 'copilot_thinking_prefs_v1';
 export const STORAGE_KEY_PRESERVE_MODELS = 'copilot_preserve_thinking_models_v1';
 export const STORAGE_KEY_FAVORITE_MODELS = 'copilot_favorite_models_v1';
 export const STORAGE_KEY_IDENTITY_PREFS = 'copilot_identity_prefs_v1';
+export const STORAGE_KEY_GENERATION_PREFS = 'copilot_generation_prefs_v1';
 
 // Agent identity rewriting for combineCopy prompts. "auto" matches the target
 // model and "off" sends prompts untouched. Keep in sync with the Settings select.
@@ -37,6 +38,18 @@ export const DEFAULT_THINKING_PREFS = Object.freeze({
     show: true,
     autoExpand: false,
     inlineTags: ['think', 'thinking', 'reasoning']
+});
+
+// Chat completion output and thinking limits. Null or empty values omit the
+// corresponding field so the upstream endpoint chooses its own default.
+export const REASONING_EFFORT_LEVELS = Object.freeze(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+export const DEFAULT_MAX_OUTPUT_TOKENS = 16384;
+export const MIN_TOKEN_SETTING = 1;
+export const MAX_TOKEN_SETTING = 1000000;
+export const DEFAULT_GENERATION_PREFS = Object.freeze({
+    maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+    maxThinkingTokens: null,
+    reasoningEffort: ''
 });
 
 export const DEFAULT_TOKEN_LIMIT = 1000000;

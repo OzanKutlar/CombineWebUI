@@ -415,6 +415,9 @@
                     <button type="button" class="settings-tab settings-tab-active" data-panel="endpoints">
                         <i data-lucide="server"></i> Endpoints
                     </button>
+                    <button type="button" class="settings-tab" data-panel="generation">
+                        <i data-lucide="sliders-horizontal"></i> Generation
+                    </button>
                     <button type="button" class="settings-tab" data-panel="display">
                         <i data-lucide="eye"></i> Display
                     </button>
@@ -441,6 +444,48 @@
                             <button id="add-endpoint-btn" type="button" class="ep-add-btn">
                                 <i data-lucide="plus" class="w-4 h-4"></i> Add Endpoint
                             </button>
+                        </div>
+                    </section>
+
+                    <section class="settings-panel" data-panel="generation">
+                        <div class="px-6 pt-6 pb-3 shrink-0 border-b border-gb-bgLight2">
+                            <h3 class="text-md font-bold text-gb-fgLightest">Output &amp; Thinking Limits</h3>
+                            <p class="text-xs text-gb-fgDark mt-1.5 leading-relaxed">Applied to chat replies sent from this page. Leave a field blank to omit it and use the upstream endpoint&#39;s default. Utility requests such as Auto Name and Rehab keep their own caps.</p>
+                        </div>
+                        <div class="px-6 py-5 overflow-y-auto scrollbar-hide flex-1">
+                            <div class="flex flex-col gap-6 max-w-2xl">
+                                <div class="form-grid">
+                                    <div class="form-field">
+                                        <label class="text-xs text-gb-fgDark font-semibold uppercase" for="setting-max-output-tokens">Maximum Output Tokens</label>
+                                        <input type="number" id="setting-max-output-tokens" class="form-input form-input-mono" min="1" max="1000000" step="1" placeholder="Endpoint default (e.g. 16384)">
+                                        <p class="text-xs text-gb-fgDark leading-relaxed">Sent as <code class="font-mono">max_tokens</code>. Default is 16384; clear to let the endpoint decide.</p>
+                                    </div>
+                                    <div class="form-field">
+                                        <label class="text-xs text-gb-fgDark font-semibold uppercase" for="setting-max-thinking-tokens">Maximum Thinking Tokens</label>
+                                        <input type="number" id="setting-max-thinking-tokens" class="form-input form-input-mono" min="1" max="1000000" step="1" placeholder="Endpoint default (e.g. 16000)">
+                                        <p class="text-xs text-gb-fgDark leading-relaxed">Sent as <code class="font-mono">thinking.budget_tokens</code> when set. Leave blank to omit.</p>
+                                    </div>
+                                </div>
+
+                                <div id="setting-generation-budget-warning" class="hidden rounded-lg border border-gb-yellowAccent/40 bg-gb-yellowAccent/10 px-3.5 py-2.5 text-xs text-gb-yellowAccent leading-relaxed">
+                                    Maximum Thinking Tokens is greater than or equal to Maximum Output Tokens. Anthropic/Claude endpoints require Maximum Output Tokens to be strictly higher than the thinking budget.
+                                </div>
+
+                                <div class="border-t border-gb-bgLight2 pt-5 flex flex-col gap-2 max-w-md">
+                                    <label class="text-xs text-gb-fgDark font-semibold uppercase" for="setting-reasoning-effort">Reasoning Effort</label>
+                                    <select id="setting-reasoning-effort" class="form-input">
+                                        <option value="">Endpoint default (omit)</option>
+                                        <option value="none">None</option>
+                                        <option value="minimal">Minimal</option>
+                                        <option value="low">Low</option>
+                                        <option value="medium">Medium</option>
+                                        <option value="high">High</option>
+                                        <option value="xhigh">Extra High (xhigh)</option>
+                                        <option value="max">Max</option>
+                                    </select>
+                                    <p class="text-xs text-gb-fgDark leading-relaxed">Sent as <code class="font-mono">reasoning_effort</code> for reasoning models (OpenAI, Gemini, Copilot). Leave at Endpoint default to omit.</p>
+                                </div>
+                            </div>
                         </div>
                     </section>
 

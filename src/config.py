@@ -132,6 +132,11 @@ def _default_ui_preferences():
             "show": True,
             "autoExpand": False,
             "inlineTags": ["think", "thinking", "reasoning"]
+        },
+        "generation_prefs": {
+            "maxOutputTokens": 16384,
+            "maxThinkingTokens": None,
+            "reasoningEffort": ""
         }
     }
 

@@ -11,13 +11,23 @@ import {
     PRUNE_POLICY_DEFERRED,
     PRUNE_POLICY_IMMEDIATE,
     MIN_CACHE_TTL_SECONDS,
-    MAX_CACHE_TTL_SECONDS
+    MAX_CACHE_TTL_SECONDS,
+    MIN_TOKEN_SETTING,
+    MAX_TOKEN_SETTING
 } from './config.js';
 import { clampCacheTtl } from './pruneCache.js';
 import { wireModalTabs } from './modalTabs.js';
 import { el, icon, refreshIcons, buildInput, buildField, buildSwitch, buildEmptyState, nextFieldId } from './settingsDom.js';
 import { loadCreditPanel, saveCreditRates, revealInvalidRate } from './creditSettings.js';
-import { store, persistThinkingPrefs, persistTheme, persistIdentityPrefs, sanitizeIdentityPrefs } from './storage.js';
+import {
+    store,
+    persistThinkingPrefs,
+    persistTheme,
+    persistIdentityPrefs,
+    sanitizeIdentityPrefs,
+    persistGenerationPrefs,
+    sanitizeGenerationPrefs
+} from './storage.js';
 import { THEMES, applyTheme, normalizeTheme } from './theme.js';
 import { renderChat } from './chat.js';
 import {
@@ -36,7 +46,7 @@ let themeAtOpen = null;
 let pendingTheme = null;
 
 // Category ids shared by the rail buttons (data-panel) and the panel sections.
-const SETTINGS_PANELS = ['endpoints', 'display', 'providers', 'network', 'credits'];
+const SETTINGS_PANELS = ['endpoints', 'generation', 'display', 'providers', 'network', 'credits'];
 const DEFAULT_SETTINGS_PANEL = 'endpoints';
 
 let activePanel = DEFAULT_SETTINGS_PANEL;
@@ -970,6 +980,94 @@ function readIdentityControls() {
 }
 
 // ---------------------------------------------------------------------------
+// Generation: output tokens, thinking budget, and reasoning effort
+// ---------------------------------------------------------------------------
+
+function parseOptionalTokenInput(input) {
+    const raw = String(input.value || '').trim();
+    if (!raw) return { ok: true, value: null };
+    if (!/^\d+$/.test(raw)) return { ok: false, input };
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < MIN_TOKEN_SETTING || parsed > MAX_TOKEN_SETTING) {
+        return { ok: false, input };
+    }
+    return { ok: true, value: parsed };
+}
+
+function syncGenerationBudgetWarning() {
+    const outputEl = document.getElementById('setting-max-output-tokens');
+    const thinkingEl = document.getElementById('setting-max-thinking-tokens');
+    const warnEl = document.getElementById('setting-generation-budget-warning');
+    if (!outputEl || !thinkingEl || !warnEl) return;
+
+    const out = parseOptionalTokenInput(outputEl);
+    const think = parseOptionalTokenInput(thinkingEl);
+    const conflict = out.ok && think.ok
+        && out.value !== null
+        && think.value !== null
+        && think.value >= out.value;
+    warnEl.classList.toggle('hidden', !conflict);
+}
+
+function populateGenerationControls() {
+    const outputEl = document.getElementById('setting-max-output-tokens');
+    const thinkingEl = document.getElementById('setting-max-thinking-tokens');
+    const effortEl = document.getElementById('setting-reasoning-effort');
+    if (!outputEl || !thinkingEl || !effortEl) return;
+
+    const prefs = sanitizeGenerationPrefs(store.generationPrefs);
+    outputEl.value = prefs.maxOutputTokens !== null ? String(prefs.maxOutputTokens) : '';
+    thinkingEl.value = prefs.maxThinkingTokens !== null ? String(prefs.maxThinkingTokens) : '';
+    effortEl.value = prefs.reasoningEffort;
+    clearInvalid(outputEl);
+    clearInvalid(thinkingEl);
+
+    [outputEl, thinkingEl].forEach(input => {
+        if (input._genWired) return;
+        input._genWired = true;
+        input.addEventListener('input', () => {
+            clearInvalid(input);
+            syncGenerationBudgetWarning();
+        });
+    });
+    syncGenerationBudgetWarning();
+}
+
+/** Validates and reads the generation controls; falls back if absent from DOM. */
+function readGenerationControls() {
+    const outputEl = document.getElementById('setting-max-output-tokens');
+    const thinkingEl = document.getElementById('setting-max-thinking-tokens');
+    const effortEl = document.getElementById('setting-reasoning-effort');
+    if (!outputEl || !thinkingEl || !effortEl) {
+        return { ok: true, prefs: sanitizeGenerationPrefs(store.generationPrefs) };
+    }
+
+    const out = parseOptionalTokenInput(outputEl);
+    if (!out.ok) return { ok: false, invalidInput: outputEl };
+
+    const think = parseOptionalTokenInput(thinkingEl);
+    if (!think.ok) return { ok: false, invalidInput: thinkingEl };
+
+    return {
+        ok: true,
+        prefs: sanitizeGenerationPrefs({
+            maxOutputTokens: out.value,
+            maxThinkingTokens: think.value,
+            reasoningEffort: effortEl.value
+        })
+    };
+}
+
+function revealInvalidGenerationInput(input) {
+    switchSettingsPanel('generation');
+    if (!input) return;
+    input.classList.add(INVALID_CLASS);
+    input.setAttribute('aria-invalid', 'true');
+    input.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    input.focus({ preventScroll: true });
+}
+
+// ---------------------------------------------------------------------------
 // Dialog lifecycle
 // ---------------------------------------------------------------------------
 
@@ -990,6 +1088,7 @@ export async function openSettingsModal() {
     pendingTheme = themeAtOpen;
     renderThemePicker();
     populateIdentityControls();
+    populateGenerationControls();
 
     // The Add Picture Group button is wired once in main.js. It used to be
     // wired here as well, which added two groups per click.
@@ -1043,6 +1142,12 @@ export async function saveSettings() {
         return;
     }
 
+    const generationResult = readGenerationControls();
+    if (!generationResult.ok) {
+        revealInvalidGenerationInput(generationResult.invalidInput);
+        return;
+    }
+
     // Saved before the dialog closes, so a bad rate keeps it open on the field.
     try {
         await saveCreditRates();
@@ -1081,6 +1186,9 @@ export async function saveSettings() {
 
     store.identityPrefs = readIdentityControls();
     persistIdentityPrefs();
+
+    store.generationPrefs = generationResult.prefs;
+    persistGenerationPrefs();
 
     if (pendingTheme && pendingTheme !== store.theme) {
         store.theme = pendingTheme;

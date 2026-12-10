@@ -21,6 +21,11 @@ import {
     IDENTITY_MODES,
     DEFAULT_IDENTITY_PREFS,
     MAX_IDENTITY_TEXT,
+    STORAGE_KEY_GENERATION_PREFS,
+    REASONING_EFFORT_LEVELS,
+    MIN_TOKEN_SETTING,
+    MAX_TOKEN_SETTING,
+    DEFAULT_GENERATION_PREFS,
     STORAGE_KEY_THEME,
     DEFAULT_THEME,
     DEFAULT_THINKING_PREFS,
@@ -94,6 +99,30 @@ function loadIdentityPrefs() {
     return sanitizeIdentityPrefs(safeParse(localStorage.getItem(STORAGE_KEY_IDENTITY_PREFS), {}));
 }
 
+function sanitizeOptionalTokenLimit(value, fallback) {
+    if (value === undefined) return fallback;
+    if (value === null || value === '') return null;
+    if (typeof value === 'boolean') return fallback;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < MIN_TOKEN_SETTING) return fallback;
+    return Math.min(Math.floor(parsed), MAX_TOKEN_SETTING);
+}
+
+/** Coerces generation prefs from any source into a valid object. Shared with sync.js. */
+export function sanitizeGenerationPrefs(raw) {
+    const prefs = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    const maxOutputTokens = sanitizeOptionalTokenLimit(prefs.maxOutputTokens, DEFAULT_GENERATION_PREFS.maxOutputTokens);
+    const maxThinkingTokens = sanitizeOptionalTokenLimit(prefs.maxThinkingTokens, DEFAULT_GENERATION_PREFS.maxThinkingTokens);
+    const effort = (typeof prefs.reasoningEffort === 'string' && REASONING_EFFORT_LEVELS.indexOf(prefs.reasoningEffort) !== -1)
+        ? prefs.reasoningEffort
+        : DEFAULT_GENERATION_PREFS.reasoningEffort;
+    return { maxOutputTokens, maxThinkingTokens, reasoningEffort: effort };
+}
+
+function loadGenerationPrefs() {
+    return sanitizeGenerationPrefs(safeParse(localStorage.getItem(STORAGE_KEY_GENERATION_PREFS), {}));
+}
+
 export const store = {
     conversations: [],
     folders: [],
@@ -108,6 +137,7 @@ export const store = {
     preserveModels: loadPreserveModels(),
     favoriteModels: loadFavoriteModels(),
     identityPrefs: loadIdentityPrefs(),
+    generationPrefs: loadGenerationPrefs(),
     allModels: [],
     allProviders: [],
     isProcessing: false,
@@ -138,6 +168,7 @@ export function saveUIPreferencesToBackend() {
             favorite_models: store.favoriteModels,
             thinking_prefs: store.thinkingPrefs,
             identity_prefs: store.identityPrefs,
+            generation_prefs: store.generationPrefs,
             theme: store.theme
         };
         fetch('/v1/ui_preferences', {
@@ -188,6 +219,11 @@ export async function syncUIPreferencesFromBackend() {
         if (prefs.identity_prefs && typeof prefs.identity_prefs === 'object') {
             store.identityPrefs = sanitizeIdentityPrefs(prefs.identity_prefs);
             localStorage.setItem(STORAGE_KEY_IDENTITY_PREFS, JSON.stringify(store.identityPrefs));
+        }
+        // Servers that predate generation prefs omit the key, so the local value is kept.
+        if (prefs.generation_prefs && typeof prefs.generation_prefs === 'object') {
+            store.generationPrefs = sanitizeGenerationPrefs(prefs.generation_prefs);
+            localStorage.setItem(STORAGE_KEY_GENERATION_PREFS, JSON.stringify(store.generationPrefs));
         }
         // Only cached here. main.js re-applies it once this resolves, which
         // keeps theme.js out of this module's import graph and avoids a cycle.
@@ -270,6 +306,15 @@ export function persistIdentityPrefs() {
         localStorage.setItem(STORAGE_KEY_IDENTITY_PREFS, JSON.stringify(store.identityPrefs));
     } catch (e) {
         console.warn('Could not cache identity preferences locally', e);
+    }
+    saveUIPreferencesToBackend();
+}
+
+export function persistGenerationPrefs() {
+    try {
+        localStorage.setItem(STORAGE_KEY_GENERATION_PREFS, JSON.stringify(store.generationPrefs));
+    } catch (e) {
+        console.warn('Could not cache generation preferences locally', e);
     }
     saveUIPreferencesToBackend();
 }

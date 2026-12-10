@@ -1,11 +1,11 @@
-import { store, getActiveConversation, persistActiveConvId, sanitizeFavoriteModels, sanitizeIdentityPrefs } from './storage.js';
+import { store, getActiveConversation, persistActiveConvId, sanitizeFavoriteModels, sanitizeIdentityPrefs, sanitizeGenerationPrefs } from './storage.js';
 import { renderSidebar } from './sidebar.js';
 import { renderChat, updateHeaderTitle } from './chat.js';
 import { updateTokenCount } from './tokens.js';
 import { renderModelMatrix, updateSelectedModelUI } from './models.js';
 import { applyActiveTokenLimit } from './tokens.js';
 import { applyTheme, normalizeTheme } from './theme.js';
-import { STORAGE_KEY_THEME, STORAGE_KEY_FAVORITE_MODELS, STORAGE_KEY_IDENTITY_PREFS, STORAGE_KEY_REHAB_MODEL, REHAB_UPDATED_EVENT } from './config.js';
+import { STORAGE_KEY_THEME, STORAGE_KEY_FAVORITE_MODELS, STORAGE_KEY_IDENTITY_PREFS, STORAGE_KEY_GENERATION_PREFS, STORAGE_KEY_REHAB_MODEL, REHAB_UPDATED_EVENT } from './config.js';
 
 let eventSource = null;
 let reconnectTimer = null;
@@ -146,6 +146,14 @@ function handleUIPreferencesUpdated(prefs) {
             localStorage.setItem(STORAGE_KEY_IDENTITY_PREFS, JSON.stringify(store.identityPrefs));
         } catch (e) {
             console.warn('Could not cache synced identity preferences locally', e);
+        }
+    }
+    if (prefs.generation_prefs && typeof prefs.generation_prefs === 'object') {
+        store.generationPrefs = sanitizeGenerationPrefs(prefs.generation_prefs);
+        try {
+            localStorage.setItem(STORAGE_KEY_GENERATION_PREFS, JSON.stringify(store.generationPrefs));
+        } catch (e) {
+            console.warn('Could not cache synced generation preferences locally', e);
         }
     }
     if (typeof prefs.theme === 'string' && prefs.theme) {

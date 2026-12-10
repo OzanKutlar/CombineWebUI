@@ -1,4 +1,4 @@
-import { store, getActiveConversation, touchConversation } from './storage.js';
+import { store, getActiveConversation, touchConversation, sanitizeGenerationPrefs } from './storage.js';
 import { countTokens, applyActiveTokenLimit, updateTokenCount, learnModelTokenLimitFromError } from './tokens.js';
 import { createMessageElement, formatMarkdown } from './message.js';
 import { saveHistory, renderSidebar } from './sidebar.js';
@@ -354,16 +354,30 @@ async function readErrorMessage(res) {
     }
 }
 
+function buildCompletionPayload(model, replayHistory, useStream) {
+    const prefs = sanitizeGenerationPrefs(store.generationPrefs);
+    const body = {
+        model,
+        messages: replayHistory,
+        stream: useStream
+    };
+    if (prefs.maxOutputTokens !== null) {
+        body.max_tokens = prefs.maxOutputTokens;
+    }
+    if (prefs.maxThinkingTokens !== null) {
+        body.thinking = { type: 'enabled', budget_tokens: prefs.maxThinkingTokens };
+    }
+    if (prefs.reasoningEffort) {
+        body.reasoning_effort = prefs.reasoningEffort;
+    }
+    return body;
+}
+
 async function requestCompletion(model, replayHistory, useStream, signal) {
     const res = await fetch('/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            model,
-            messages: replayHistory,
-            stream: useStream,
-            max_tokens: 16384
-        }),
+        body: JSON.stringify(buildCompletionPayload(model, replayHistory, useStream)),
         signal
     });
 
