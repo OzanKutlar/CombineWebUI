@@ -26,6 +26,7 @@ import { extractAllPrunePayloads, handlePrunePayload, getPruneTargets } from './
 import { getSelectItems } from './selectPayload.js';
 import { enhanceCodeBlocks } from './codeblock.js';
 import { getPendingSummary, countPendingAt, requestPruneCommit, formatCountdown } from './pruneCache.js';
+import { sanitizeStats, timingLabel, timingDetail } from './timing.js';
 
 export { copyTextToClipboard } from './messageActions.js';
 
@@ -1273,6 +1274,35 @@ function createVariantTabs(msg, index) {
     return strip;
 }
 
+/**
+ * Speed strip at the bottom of a reply. Returns null whenever no rate could be
+ * measured, so older turns and failed replies render exactly as they did before
+ * timing existed. Styled from existing utilities only, and deliberately free of
+ * data-lucide icons: renderChat runs createIcons once, and a footer repainted
+ * mid-stream would never pick up a new one.
+ */
+function createTimingFooter(msg, index) {
+    const stats = sanitizeStats(msg && msg.timing);
+    if (!stats) return null;
+
+    const label = timingLabel(stats);
+    if (!label) return null;
+
+    const detail = timingDetail(stats);
+
+    const row = document.createElement('div');
+    row.id = `msg-timing-${index}`;
+    row.className = 'mt-1 flex items-center gap-2 text-[11px] font-mono text-gb-fgDark';
+    row.title = detail;
+
+    const text = document.createElement('span');
+    text.className = 'timing-text truncate';
+    text.textContent = label;
+    text.title = detail;
+    row.appendChild(text);
+    return row;
+}
+
 export function createMessageElement(msg, index) {
     const isUser = msg.role === 'user';
     const isError = msg.isError === true;
@@ -1338,6 +1368,12 @@ export function createMessageElement(msg, index) {
         inner.appendChild(createThinkingPanel(msg, index));
     }
     inner.appendChild(content);
+
+    // Last child, so the rate sits under the reply it describes.
+    if (!isUser && !isError) {
+        const timingRow = createTimingFooter(msg, index);
+        if (timingRow) inner.appendChild(timingRow);
+    }
 
     div.appendChild(inner);
     return div;

@@ -21,6 +21,16 @@ import {
 import { removeBranchByVid, withBranchChange } from './branchOps.js';
 import { buildOutgoingMessages, recordSend } from './pruneCache.js';
 import { composePrompt, clearStaged } from './composer.js';
+import {
+    createTimingSample,
+    estimatePromptTokens,
+    markTimingChunk,
+    closeTimingSample,
+    buildTimingStats,
+    shouldPaintTiming,
+    timingLabel,
+    timingDetail
+} from './timing.js';
 
 // Upper bound on reader.read() calls for one streamed reply. Far above any
 // real response; it only stops a misbehaving server from spinning forever.
@@ -178,6 +188,53 @@ function updateThinkingPanel(index, traceText) {
 }
 
 /**
+ * Repaints the speed strip in place. No re-render, so scroll position and the
+ * selected response tab both survive a mid-stream update.
+ */
+function paintTimingFooter(index, stats) {
+    const row = document.getElementById(`msg-timing-${index}`);
+    if (!row) return;
+
+    const label = timingLabel(stats);
+    // Empty means no rate yet, which leaves the strip absent rather than blank.
+    if (!label) return;
+
+    const detail = timingDetail(stats);
+    const text = row.querySelector('.timing-text');
+    if (text) {
+        text.textContent = label;
+        text.title = detail;
+    }
+    row.title = detail;
+    row.classList.remove('hidden');
+}
+
+/** Throttled live update, so a fast stream cannot drive a DOM write per delta. */
+function paintStreamTiming(sink, timing) {
+    if (!shouldPaintTiming(timing, Date.now())) return;
+    paintTimingFooter(sink.index, buildTimingStats(timing));
+}
+
+/**
+ * Persists the final snapshot before the render that displays it. Never throws:
+ * a telemetry failure must not cost the user a reply they already paid for.
+ */
+function applyTimingPatch(conv, index, vid, timing, streaming) {
+    if (!timing) return;
+    try {
+        const stats = closeTimingSample(timing, { streaming });
+        if (!stats) return;
+        const target = findVariantTarget(conv, index, vid);
+        // An errored variant keeps its error body and no timing, and an abort
+        // that captured nothing has already removed the variant entirely.
+        if (!target || target.isError) return;
+        target.timing = stats;
+    } catch (e) {
+        console.warn('Failed to record reply timing', e);
+    }
+}
+
+/**
  * Where one in-flight response writes. Every write re-resolves the variant by
  * vid, so the reply keeps landing in the right place after the user switches
  * tabs mid-stream, and the DOM is only painted while that variant is on screen.
@@ -240,12 +297,17 @@ function applySseLine(line, acc) {
     return updated;
 }
 
-function paintStreamProgress(sink, acc, inlineTags, chatContainer) {
+function paintStreamProgress(sink, acc, inlineTags, chatContainer, timing) {
     // Streaming mode lets a dangling open tag be treated as an in-progress
     // thought. Reconciled once the stream drains.
     const split = splitInlineThinking(acc.raw, acc.reasoning, inlineTags, { streaming: true });
     const trace = split.extractedThink.trim();
     const content = split.cleanContent;
+
+    // Fed from the same post-parse text the panel shows, so the rate and the
+    // `~N tok` badge can never describe different amounts of thinking.
+    if (timing) markTimingChunk(timing, trace, content);
+
     const traceChanged = trace !== acc.lastTrace;
     const contentChanged = content !== acc.lastContent;
     if (!traceChanged && !contentChanged) return;
@@ -259,6 +321,7 @@ function paintStreamProgress(sink, acc, inlineTags, chatContainer) {
     try {
         if (traceChanged) updateThinkingPanel(sink.index, trace);
         if (contentChanged && content) paintContent(el, content, chatContainer);
+        if (timing) paintStreamTiming(sink, timing);
     } catch (e) {
         // A paint failure must not kill the request; the final render repaints.
         console.warn('Failed to paint a streamed delta', e);
@@ -266,7 +329,7 @@ function paintStreamProgress(sink, acc, inlineTags, chatContainer) {
 }
 
 /** Reads an SSE response into the variant behind `sink`. */
-async function consumeStream(res, sink, inlineTags, chatContainer) {
+async function consumeStream(res, sink, inlineTags, chatContainer, timing) {
     if (!res.body || typeof res.body.getReader !== 'function') {
         throw new Error('The server returned a streaming response with no readable body.');
     }
@@ -290,7 +353,7 @@ async function consumeStream(res, sink, inlineTags, chatContainer) {
         while (boundary !== -1) {
             const line = buffer.slice(0, boundary).trim();
             buffer = buffer.slice(boundary + 1);
-            if (applySseLine(line, acc)) paintStreamProgress(sink, acc, inlineTags, chatContainer);
+            if (applySseLine(line, acc)) paintStreamProgress(sink, acc, inlineTags, chatContainer, timing);
             boundary = buffer.indexOf('\n');
         }
     }
@@ -312,7 +375,7 @@ async function consumeStream(res, sink, inlineTags, chatContainer) {
  * Reads a single non-streamed JSON response, used when the model's endpoint
  * has streaming turned off in Settings.
  */
-async function consumeSingleResponse(res, sink, inlineTags, chatContainer) {
+async function consumeSingleResponse(res, sink, inlineTags, chatContainer, timing) {
     const data = await res.json();
     const choice = (data && Array.isArray(data.choices)) ? data.choices[0] : null;
     const message = (choice && choice.message) ? choice.message : {};
@@ -322,6 +385,10 @@ async function consumeSingleResponse(res, sink, inlineTags, chatContainer) {
     // any inline <think> block lifted out of the visible content.
     const split = splitInlineThinking(rawOutput, extractReasoningDelta(message), inlineTags);
     const trace = split.extractedThink.trim();
+    // One chunk, so the whole body lands at once. This records the token counts
+    // only; closeTimingSample drops the instants it stamps, leaving the full
+    // request as a single generation window.
+    markTimingChunk(timing, trace, split.cleanContent);
     sink.patch({ reasoning: trace, content: split.cleanContent });
 
     const el = sink.visibleContentEl();
@@ -492,6 +559,10 @@ async function runCompletion(conv, index, vid, model) {
     renderChat();
     setProcessingUI(true);
 
+    // Declared outside the try so the finally block can close it whatever
+    // happened. Stays null on a path that never reached the request.
+    let timing = null;
+
     try {
         const prefix = conv.messages.slice(0, index);
         const sentAt = Date.now();
@@ -499,14 +570,17 @@ async function runCompletion(conv, index, vid, model) {
         const outgoing = buildOutgoingMessages(conv, prefix, model, sentAt);
         // Recorded on the response so the token counter bills what was sent.
         sink.patch({ sentPrunedIdx: outgoing.sentPrunedIdx });
+        // Counted from the exact messages going out, so a pruned turn reports
+        // the context it actually sent rather than the full thread.
+        timing = createTimingSample(sentAt, estimatePromptTokens(outgoing.messages));
         const replayHistory = buildReplayHistory(outgoing.messages, model);
         const res = await requestCompletion(model, replayHistory, useStream, signal);
         // The upstream has read the prompt by now, so its cache holds this form.
         recordSend(conv, prefix, model, outgoing, sentAt);
         if (useStream) {
-            await consumeStream(res, sink, inlineTags, chatContainer);
+            await consumeStream(res, sink, inlineTags, chatContainer, timing);
         } else {
-            await consumeSingleResponse(res, sink, inlineTags, chatContainer);
+            await consumeSingleResponse(res, sink, inlineTags, chatContainer, timing);
         }
     } catch (e) {
         await handleRunFailure(conv, index, vid, model, e);
@@ -514,6 +588,8 @@ async function runCompletion(conv, index, vid, model) {
         setInFlightVariant(null);
         store.isProcessing = false;
         store.currentAbortController = null;
+        // Before finishRun, whose renderChat reads the snapshot off the message.
+        applyTimingPatch(conv, index, vid, timing, useStream);
         finishRun(conv, index, vid);
     }
 }
