@@ -2,7 +2,7 @@ import { store } from './storage.js';
 import { countTokens, updateTokenCount } from './tokens.js';
 import { showConfirmModal } from './modals.js';
 import { saveConversations, renderSidebar } from './sidebar.js';
-import { renderChat } from './chat.js';
+import { renderChat, syncProcessingUI } from './chat.js';
 import {
     MAX_IMPORT_TURNS,
     DEFAULT_IMPORT_LABEL,
@@ -335,10 +335,6 @@ function setVisible(visible) {
 }
 
 export function openImportChatModal() {
-    if (store.isProcessing) {
-        alert('Please stop the current generation before importing a chat.');
-        return;
-    }
     if (turns.length === 0) turns = [newTurn(ROLE_USER)];
     const labelInput = el('import-chat-label');
     if (labelInput && !labelInput.value) labelInput.value = readStoredLabel();
@@ -387,10 +383,6 @@ function buildConversation(result) {
 }
 
 function runImport() {
-    if (store.isProcessing) {
-        alert('Please stop the current generation before importing a chat.');
-        return;
-    }
     const result = normalizeImportTurns(turns);
     if (result.turns.length === 0) {
         alert('Paste at least one message before importing.');
@@ -416,6 +408,7 @@ function runImport() {
     saveConversations();
     renderSidebar();
     renderChat();
+    syncProcessingUI();
     updateTokenCount();
     closeAndReset();
 

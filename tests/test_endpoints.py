@@ -98,6 +98,107 @@ class GenerationSettingsTests(unittest.TestCase):
         self.assertEqual(captured['body']['reasoning_effort'], 'high')
 
 
+class ConcurrentStreamingTests(unittest.TestCase):
+    def test_two_streams_interleave_without_cross_talk(self):
+        import json
+
+        first_sent = asyncio.Event()
+        second_sent = asyncio.Event()
+
+        class FakeEvent:
+            def __init__(self, data):
+                self.data = data
+
+        class FakeResponse:
+            def __init__(self, tag, send_evt, wait_evt):
+                self.status_code = 200
+                self.tag = tag
+                self.send_evt = send_evt
+                self.wait_evt = wait_evt
+                self.closed = False
+
+            async def aclose(self):
+                self.closed = True
+
+        class FakeClient:
+            def __init__(self):
+                self.closed = False
+
+            def build_request(self, method, url, headers=None, json=None):
+                return {'method': method, 'url': url, 'headers': headers, 'json': json}
+
+            async def send(self, request, stream=False):
+                model = request['json']['model']
+                if model == 'model-a':
+                    return FakeResponse('a', first_sent, second_sent)
+                return FakeResponse('b', second_sent, first_sent)
+
+            async def aclose(self):
+                self.closed = True
+
+        class FakeEventSource:
+            def __init__(self, resp):
+                self.resp = resp
+
+            async def aiter_sse(self):
+                tag = self.resp.tag
+                yield FakeEvent(json.dumps({'choices': [{'delta': {'content': f'{tag}-1'}}]}))
+                self.resp.send_evt.set()
+                await asyncio.wait_for(self.resp.wait_evt.wait(), timeout=2.0)
+                yield FakeEvent(json.dumps({'choices': [{'delta': {'content': f'{tag}-2'}}]}))
+                yield FakeEvent('[DONE]')
+
+        fake_models = {
+            'model-a': {
+                'id': 'model-a',
+                '_raw_model_id': 'model-a',
+                '_custom_endpoint': endpoint('A'),
+                '_endpoint_name': 'A'
+            },
+            'model-b': {
+                'id': 'model-b',
+                '_raw_model_id': 'model-b',
+                '_custom_endpoint': endpoint('B'),
+                '_endpoint_name': 'B'
+            }
+        }
+        clients = []
+
+        def make_client(_timeout):
+            client = FakeClient()
+            clients.append(client)
+            return client
+
+        async def fake_resolve(model_id):
+            return fake_models[model_id]
+
+        async def drain(model_id):
+            gen = await endpoints.create_chat_completions(
+                {'model': model_id, 'messages': [{'role': 'user', 'content': model_id}], 'stream': True},
+                stream=True
+            )
+            chunks = []
+            async for chunk in gen:
+                chunks.append(chunk)
+            return chunks
+
+        async def run():
+            return await asyncio.gather(drain('model-a'), drain('model-b'))
+
+        with mock.patch.object(endpoints, '_resolve_model', new=fake_resolve), \
+                mock.patch.object(endpoints, '_client', side_effect=make_client), \
+                mock.patch.object(endpoints.httpx_sse, 'EventSource', FakeEventSource):
+            stream_a, stream_b = asyncio.run(run())
+
+        self.assertEqual(stream_a[-1], 'data: [DONE]\n\n')
+        self.assertEqual(stream_b[-1], 'data: [DONE]\n\n')
+        self.assertIn('a-1', stream_a[0])
+        self.assertIn('a-2', stream_a[1])
+        self.assertIn('b-1', stream_b[0])
+        self.assertIn('b-2', stream_b[1])
+        self.assertTrue(all(c.closed for c in clients))
+
+
 @unittest.skipUnless(HAS_FASTAPI, 'FastAPI is not installed')
 class ProviderGroupTests(unittest.TestCase):
     def test_inactive_endpoint_adds_no_group(self):

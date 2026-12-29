@@ -11,8 +11,17 @@ import {
     getFolderChildren,
     canMoveFolder
 } from './storage.js';
+import {
+    getActiveRunCount,
+    hasAnyActiveRun,
+    getConversationRunCount,
+    isConversationProcessing,
+    abortConversationRuns,
+    isConversationUnread,
+    clearConversationUnread
+} from './activeRuns.js';
 import { showConfirmModal } from './modals.js';
-import { renderChat, updateHeaderTitle } from './chat.js';
+import { renderChat, updateHeaderTitle, syncProcessingUI, stopConversationGeneration } from './chat.js';
 import { updateTokenCount } from './tokens.js';
 import { showPopupMenu, closePopupMenu } from './popupMenu.js';
 import { resolveAutoNameModel, buildNamingBasis } from './autoName.js';
@@ -85,9 +94,13 @@ export function createNewChat(folderId) {
         updatedAt: now
     });
     store.activeConvId = id;
+    clearConversationUnread(id);
     saveConversations();
     renderSidebar();
     renderChat();
+    syncProcessingUI();
+    updateTokenCount();
+    if (isPruneDrawerOpen()) renderPruneDrawer();
 }
 
 export function setSidebarViewMode(mode) {
@@ -117,24 +130,28 @@ export function createNewFolder(parentId = null) {
     renderSidebar();
 }
 
-export function saveHistory() {
-    const active = getActiveConversation();
-    if (!active) return;
-    active.updatedAt = Date.now();
-    if (active.title === 'New Chat' && active.messages.length > 0) {
-        const firstUser = active.messages.find(m => m.role === 'user');
-        if (firstUser) {
+export function saveHistory(targetConv = null) {
+    const target = (targetConv && targetConv.id) ? targetConv : getActiveConversation();
+    if (!target) return;
+    target.updatedAt = Date.now();
+    if (target.title === 'New Chat' && Array.isArray(target.messages) && target.messages.length > 0) {
+        const firstUser = target.messages.find(m => m.role === 'user');
+        if (firstUser && typeof firstUser.content === 'string') {
             const sliced = firstUser.content.slice(0, 30);
-            active.title = sliced + (firstUser.content.length > 30 ? '...' : '');
-            updateHeaderTitle();
+            target.title = sliced + (firstUser.content.length > 30 ? '...' : '');
+            if (target.id === store.activeConvId) updateHeaderTitle();
         }
     }
-    touchConversation(active.id);
-    saveConversations();
+    touchConversation(target.id);
+    saveIndexToBackend();
+    saveConversationToBackend(target);
+    if (target.id === store.activeConvId) persistActiveConvId();
     renderSidebar();
 }
 
 export function deleteConversation(id) {
+    abortConversationRuns(id);
+    clearConversationUnread(id);
     deleteConversationOnBackend(id);
     store.conversations = store.conversations.filter(c => c.id !== id);
     if (store.activeConvId === id) {
@@ -144,6 +161,9 @@ export function deleteConversation(id) {
     saveConversations();
     renderSidebar();
     renderChat();
+    syncProcessingUI();
+    updateTokenCount();
+    if (isPruneDrawerOpen()) renderPruneDrawer();
 }
 
 /** Non-destructive: children are moved to the folder's parent rather than lost. */
@@ -346,7 +366,8 @@ async function nameConversation(conv, modelId) {
         console.error('Auto name failed for', conv.id, e);
         return { ok: false, reason: (e && e.message) ? e.message : 'the request failed.' };
     } finally {
-        setConvIcon(conv.id, 'message-square', false);
+        const running = isConversationProcessing(conv.id);
+        setConvIcon(conv.id, running ? 'loader-2' : 'message-square', running);
     }
 }
 
@@ -374,7 +395,7 @@ function shouldAutoName(conv) {
 }
 
 export async function startAutoFolder() {
-    if (store.isAutoNaming || store.isProcessing) return;
+    if (store.isAutoNaming || hasAnyActiveRun()) return;
 
     const modelId = resolveAutoNameModel();
     if (!modelId) {
@@ -491,16 +512,18 @@ export async function autoNameConversation(convId) {
 
 /** Returns true when convId is the open chat afterwards. */
 export function switchToConversation(convId) {
-    if (store.isProcessing) {
-        alert('Please stop the current generation before switching threads.');
-        return false;
+    clearConversationUnread(convId);
+    if (store.activeConvId === convId) {
+        renderSidebar();
+        return true;
     }
-    if (store.activeConvId === convId) return true;
     store.activeConvId = convId;
     persistActiveConvId();
     renderSidebar();
     renderChat();
+    syncProcessingUI();
     updateTokenCount();
+    if (isPruneDrawerOpen()) renderPruneDrawer();
     return true;
 }
 
@@ -641,7 +664,7 @@ function refreshAfterFix(conv) {
  */
 function fixConversationPrunes(conv) {
     if (!conv) return;
-    if (store.isProcessing && conv.id === store.activeConvId) {
+    if (isConversationProcessing(conv.id)) {
         alert('Please stop the current generation before fixing prunes in this thread.');
         return;
     }
@@ -684,7 +707,19 @@ function buildConversationMenuItems(conv, anchorEl, beginRename) {
         nameTitle = 'No local or custom endpoint model is configured for naming';
     }
 
-    return [
+    const items = [];
+    if (isConversationProcessing(conv.id)) {
+        items.push({
+            icon: 'square',
+            label: 'Stop generation',
+            danger: true,
+            title: 'Stop all running requests in this thread',
+            onSelect: () => {
+                stopConversationGeneration(conv.id);
+            }
+        });
+    }
+    items.push(
         {
             icon: 'sparkles',
             label: 'Name with AI',
@@ -722,7 +757,7 @@ function buildConversationMenuItems(conv, anchorEl, beginRename) {
             label: 'Delete',
             danger: true,
             onSelect: () => {
-                if (store.isProcessing && conv.id === store.activeConvId) {
+                if (isConversationProcessing(conv.id)) {
                     alert('Please stop the current generation before deleting this thread.');
                     return;
                 }
@@ -731,22 +766,43 @@ function buildConversationMenuItems(conv, anchorEl, beginRename) {
                 });
             }
         }
-    ];
+    );
+    return items;
 }
 
 function createConversationRow(conv, options = {}) {
     const isActive = conv.id === store.activeConvId;
+    const runCount = getConversationRunCount(conv.id);
+    const isRunning = runCount > 0;
+    const isUnread = !isActive && !isRunning && isConversationUnread(conv.id);
     const item = document.createElement('div');
     item.className = `group flex justify-between items-center p-3 rounded-lg cursor-pointer transition-all duration-300 sidebar-item select-none ${isActive ? 'bg-gb-bgLight1 border border-gb-bgLight3 text-gb-fgLightest shadow-sm scale-[1.02]' : 'text-gb-fgDark hover:bg-gb-bgLight1/40 hover:text-gb-fgLight hover:translate-x-1'}`;
 
     const left = document.createElement('div');
     left.className = 'flex items-center gap-2 overflow-hidden flex-1';
-    left.innerHTML = `<i id="conv-icon-${conv.id}" data-lucide="message-square" class="w-4 h-4 shrink-0 ${isActive ? 'text-gb-aquaAccent' : 'opacity-60'} transition-all"></i>`;
+    const iconName = isRunning ? 'loader-2' : 'message-square';
+    const iconClass = isRunning
+        ? 'w-4 h-4 shrink-0 text-gb-aquaAccent animate-spin transition-all'
+        : `w-4 h-4 shrink-0 ${isActive ? 'text-gb-aquaAccent' : 'opacity-60'} transition-all`;
+    left.innerHTML = `<i id="conv-icon-${conv.id}" data-lucide="${iconName}" class="${iconClass}"></i>`;
 
     const titleSpan = document.createElement('span');
     titleSpan.className = 'text-sm truncate font-medium flex-1 min-w-0';
     titleSpan.textContent = conv.title;
     left.appendChild(titleSpan);
+
+    if (runCount > 1) {
+        const countBadge = document.createElement('span');
+        countBadge.className = 'text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-gb-aquaAccent/20 text-gb-aquaAccent border border-gb-aquaAccent/30 shrink-0 leading-none';
+        countBadge.textContent = String(runCount);
+        countBadge.title = `${runCount} responses generating`;
+        left.appendChild(countBadge);
+    } else if (isUnread) {
+        const dot = document.createElement('span');
+        dot.className = 'w-2 h-2 rounded-full bg-gb-greenAccent shrink-0';
+        dot.title = 'New reply ready';
+        left.appendChild(dot);
+    }
 
     if (options.showFolderBadge && conv.folderId) {
         const folder = store.folders.find(f => f.id === conv.folderId);
@@ -763,6 +819,18 @@ function createConversationRow(conv, options = {}) {
 
     const actionsDiv = document.createElement('div');
     actionsDiv.className = 'flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all shrink-0';
+
+    if (isRunning) {
+        const stopBtn = document.createElement('button');
+        stopBtn.className = 'text-gb-fgDark hover:text-gb-redAccent transition-all p-1 rounded hover:bg-gb-bgLight2 hover:scale-110';
+        stopBtn.innerHTML = '<i data-lucide="square" class="w-3 h-3 fill-current"></i>';
+        stopBtn.title = runCount > 1 ? `Stop ${runCount} generations` : 'Stop generation';
+        stopBtn.onclick = (e) => {
+            e.stopPropagation();
+            stopConversationGeneration(conv.id);
+        };
+        actionsDiv.appendChild(stopBtn);
+    }
 
     const moreBtn = document.createElement('button');
     moreBtn.className = 'text-gb-fgDark hover:text-gb-fgLightest transition-all p-1 rounded hover:bg-gb-bgLight2 hover:scale-110';
@@ -926,10 +994,6 @@ function createFolderRow(folder, childCount, toggleCallback) {
     addBtn.title = 'New chat in folder';
     addBtn.onclick = (e) => {
         e.stopPropagation();
-        if (store.isProcessing) {
-            alert('Please stop the current generation before starting a new chat.');
-            return;
-        }
         folder.collapsed = false;
         createNewChat(folder.id);
     };
@@ -1068,11 +1132,22 @@ function renderRecentChats(container) {
 // Compact sidebar: only the most recent chats
 // ---------------------------------------------------------------------------
 
-/** The newest chats, plus the open one when it is older than all of them. */
+/** The newest chats, plus the open chat and any running or unread background chats. */
 function compactConversations() {
     const recent = sortedByRecency().slice(0, SIDEBAR_RECENT_LIMIT);
+    const included = new Set(recent.map(c => c.id));
     const active = getActiveConversation();
-    if (active && recent.indexOf(active) === -1) recent.push(active);
+    if (active && !included.has(active.id)) {
+        recent.push(active);
+        included.add(active.id);
+    }
+    store.conversations.forEach(c => {
+        if (included.has(c.id)) return;
+        if (isConversationProcessing(c.id) || isConversationUnread(c.id)) {
+            recent.push(c);
+            included.add(c.id);
+        }
+    });
     return recent;
 }
 
@@ -1110,6 +1185,21 @@ function pluralCount(count, word) {
     return `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`;
 }
 
+function updateActiveRunsBadge() {
+    const badge = document.getElementById('active-runs-badge');
+    if (!badge) return;
+    const count = getActiveRunCount();
+    if (count === 0) {
+        badge.classList.add('hidden');
+        badge.textContent = '';
+        return;
+    }
+    badge.classList.remove('hidden');
+    badge.innerHTML = `<i data-lucide="loader-2" class="w-2.5 h-2.5 animate-spin"></i><span>${count} running</span>`;
+    badge.title = `${count} generation${count === 1 ? '' : 's'} currently running`;
+    refreshIcons(badge);
+}
+
 function updateChatCounts() {
     const total = store.conversations.length;
     const folders = Array.isArray(store.folders) ? store.folders.length : 0;
@@ -1117,6 +1207,7 @@ function updateChatCounts() {
     if (badge) badge.textContent = total.toLocaleString();
     const subtitle = document.getElementById('chats-modal-subtitle');
     if (subtitle) subtitle.textContent = `${pluralCount(total, 'chat')} · ${pluralCount(folders, 'folder')}`;
+    updateActiveRunsBadge();
 }
 
 // ---------------------------------------------------------------------------

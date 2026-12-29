@@ -1,3 +1,4 @@
+import { isConversationProcessing } from './activeRuns.js';
 import { store, getActiveConversation } from './storage.js';
 import {
     buildFileIndex,
@@ -331,7 +332,7 @@ export function renderPruneDrawer() {
 }
 
 function blockedWhileProcessing() {
-    if (store.isProcessing) {
+    if (isConversationProcessing(store.activeConvId)) {
         alert('Please stop the current generation before changing the context.');
         return true;
     }

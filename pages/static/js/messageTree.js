@@ -13,6 +13,8 @@
 // Tails are ordinary messages, so they can fork again. This module is pure
 // data: no DOM, no storage, no network.
 
+import { isVariantInFlight } from './activeRuns.js';
+
 export const MAX_VARIANTS = 16;
 
 // Keys that describe the slot rather than any one response.
@@ -22,7 +24,6 @@ const STRUCTURAL_KEYS = new Set(['role', 'variants', 'activeVariant']);
 const VARIANT_META_KEYS = new Set(['vid', 'tail']);
 
 let vidCounter = 0;
-let inFlightVid = null;
 
 function newVid() {
     vidCounter = (vidCounter + 1) % 1000000;
@@ -65,14 +66,7 @@ function loadFields(msg, source) {
     });
 }
 
-/** Marks which variant is being generated right now, or clears it with null. */
-export function setInFlightVariant(vid) {
-    inFlightVid = (typeof vid === 'string' && vid) ? vid : null;
-}
-
-export function isVariantInFlight(vid) {
-    return Boolean(vid) && vid === inFlightVid;
-}
+export { isVariantInFlight };
 
 export function hasVariantArray(msg) {
     return isAssistantSlot(msg) && Array.isArray(msg.variants) && msg.variants.length > 0;

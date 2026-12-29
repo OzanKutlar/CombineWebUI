@@ -185,11 +185,6 @@ function favoriteTooltip(model, isActive) {
 
 function onFavoriteClick(modelId) {
     if (!modelId || modelId === store.selectedModel) return;
-    // Same guard as the picker: switching mid-stream breaks the request.
-    if (store.isProcessing) {
-        alert('Please stop the current generation before changing models.');
-        return;
-    }
     selectChatModel(modelId);
 }
 
@@ -571,15 +566,10 @@ export function openModelModal(mode, options) {
     else if (mode === PICKER_MODE_REHAB) nextMode = PICKER_MODE_REHAB;
     else if (mode === PICKER_MODE_ADD_VARIANT) nextMode = PICKER_MODE_ADD_VARIANT;
 
-    // Changing the chat model mid-generation breaks the in-flight request;
-    // changing the naming model mid-run breaks the naming loop instead.
-    if (nextMode === PICKER_MODE_AUTONAME) {
-        if (store.isAutoNaming) {
-            alert('A naming run is already in progress. Please wait for it to finish.');
-            return;
-        }
-    } else if (nextMode !== PICKER_MODE_REHAB && store.isProcessing) {
-        alert('Please stop the current generation before changing models.');
+    // Changing the naming model mid-run breaks the naming loop. Chat models
+    // are captured per request at send time, so switching stays open.
+    if (nextMode === PICKER_MODE_AUTONAME && store.isAutoNaming) {
+        alert('A naming run is already in progress. Please wait for it to finish.');
         return;
     }
 

@@ -8,7 +8,8 @@ import { openSettingsModal, closeSettingsModal, addEndpoint, addProviderGroup, s
 import { renderSidebar, initConversations, createNewChat, createNewFolder, saveConversations, startAutoNaming, startAutoFolder, setSidebarViewMode, wireChatsModal, closeChatsModal } from './sidebar.js';
 import { wireAutoFolderModal, closeAutoFolderModal } from './autoFolderModal.js';
 import { wireSaveProgressModal, closeSaveProgressModal, isSaveProgressActive } from './saveProgress.js';
-import { renderChat, handleSend, sendQuickMessage } from './chat.js';
+import { hasAnyActiveRun, isConversationProcessing } from './activeRuns.js';
+import { renderChat, handleSend, sendQuickMessage, stopActiveConversationGeneration } from './chat.js';
 import { wireChatNav } from './chatNav.js';
 import { closeActiveDropdown } from './messageActions.js';
 import { closePopupMenu } from './popupMenu.js';
@@ -54,14 +55,14 @@ function wireEvents() {
     // Prune cards and the drawer show cache-deferred state, which changes when
     // a model's cache cools or a different model is selected.
     window.addEventListener(PRUNE_PENDING_EVENT, () => {
-        if (store.isProcessing) return;
+        if (isConversationProcessing(store.activeConvId)) return;
         renderChat(true);
         if (isPruneDrawerOpen()) renderPruneDrawer();
     });
 
     // Keep Execution Card score pills in sync when exams are saved or updated.
     window.addEventListener(REHAB_UPDATED_EVENT, () => {
-        if (store.isProcessing) return;
+        if (isConversationProcessing(store.activeConvId)) return;
         const active = getActiveConversation();
         if (active && Array.isArray(active.messages) && active.messages.some(m => m && m.executionInfo)) {
             renderChat(true);
@@ -115,14 +116,14 @@ function wireEvents() {
     promptInput.addEventListener('input', updateTokenCount);
     promptInput.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-            if (store.isProcessing) return;
+            if (isConversationProcessing(store.activeConvId)) return;
             handleSend();
         }
     });
 
     sendBtn.addEventListener('click', () => {
-        if (store.isProcessing) {
-            if (store.currentAbortController) store.currentAbortController.abort();
+        if (isConversationProcessing(store.activeConvId)) {
+            stopActiveConversationGeneration();
             return;
         }
         handleSend();
@@ -144,17 +145,13 @@ function wireEvents() {
     }
 
     document.getElementById('new-chat-btn').addEventListener('click', () => {
-        if (store.isProcessing) {
-            alert('Please stop the current generation before starting a new chat.');
-            return;
-        }
         createNewChat();
     });
 
     document.getElementById('new-folder-btn').addEventListener('click', () => createNewFolder());
 
     document.getElementById('clear-btn').addEventListener('click', () => {
-        if (store.isProcessing) {
+        if (isConversationProcessing(store.activeConvId)) {
             alert('Please stop the current generation before clearing.');
             return;
         }
@@ -171,8 +168,8 @@ function wireEvents() {
     });
 
     document.getElementById('clear-all-convs-btn').addEventListener('click', () => {
-        if (store.isProcessing) {
-            alert('Please stop the current generation before deleting chats.');
+        if (hasAnyActiveRun()) {
+            alert('Please stop all active generations before deleting chats.');
             return;
         }
         showConfirmModal('Delete All Chats', 'Are you absolutely sure you want to delete ALL conversations? This cannot be undone.', () => {
@@ -293,7 +290,7 @@ async function initializeApp() {
     wireCopilotQuota();
     refreshRehabSessions().then(() => {
         const active = getActiveConversation();
-        if (!store.isProcessing && active && Array.isArray(active.messages) && active.messages.some(m => m && m.executionInfo)) {
+        if (active && !isConversationProcessing(active.id) && Array.isArray(active.messages) && active.messages.some(m => m && m.executionInfo)) {
             renderChat(true);
         }
     }).catch(e => console.warn('Could not load rehab sessions on startup', e));

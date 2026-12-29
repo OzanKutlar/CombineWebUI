@@ -9,14 +9,27 @@ import { isStreamingModel } from './models.js';
 import { extractReasoningDelta, splitInlineThinking, getInlineTags, buildReplayHistory } from './reasoning.js';
 import { renderChatNav, scrollToMessageTop } from './chatNav.js';
 import {
+    MAX_CONCURRENT_RUNS,
+    registerRun,
+    unregisterRun,
+    isVariantInFlight,
+    getActiveRunCount,
+    getConversationRuns,
+    isConversationProcessing,
+    canRunAtSlot,
+    abortRun,
+    abortConversationRuns,
+    markConversationUnread
+} from './activeRuns.js';
+import {
     MAX_VARIANTS,
     ensureVariants,
     addVariant,
     getVariantCount,
+    getActiveVariantIndex,
     getVariantVid,
     findVariantTarget,
-    replaceVariantFields,
-    setInFlightVariant
+    replaceVariantFields
 } from './messageTree.js';
 import { removeBranchByVid, withBranchChange } from './branchOps.js';
 import { buildOutgoingMessages, recordSend } from './pruneCache.js';
@@ -86,12 +99,20 @@ export function renderChat(preserveScroll = false) {
     lucide.createIcons();
 }
 
+function maxConcurrentAlert() {
+    alert(`Maximum of ${MAX_CONCURRENT_RUNS} concurrent generations reached. Please stop or wait for one to finish.`);
+}
+
 async function sendUserMessage(text) {
     applyActiveTokenLimit();
     if (countTokens(text) > store.activeTokenLimit) return false;
 
     const active = getActiveConversation();
-    if (!active) return false;
+    if (!active || isConversationProcessing(active.id)) return false;
+    if (getActiveRunCount() >= MAX_CONCURRENT_RUNS) {
+        maxConcurrentAlert();
+        return false;
+    }
 
     // Stamped at send time so the token counter can bucket usage by day.
     active.messages.push({ role: 'user', content: text, ts: Date.now() });
@@ -99,7 +120,7 @@ async function sendUserMessage(text) {
     touchConversation(active.id);
     renderSidebar();
 
-    await triggerAPI();
+    await triggerAPI(active);
     return true;
 }
 
@@ -116,7 +137,11 @@ export async function handleSend() {
     if (countTokens(text) > store.activeTokenLimit) return;
 
     const active = getActiveConversation();
-    if (!active) return;
+    if (!active || isConversationProcessing(active.id)) return;
+    if (getActiveRunCount() >= MAX_CONCURRENT_RUNS) {
+        maxConcurrentAlert();
+        return;
+    }
 
     promptInput.value = '';
     clearStaged();
@@ -124,20 +149,29 @@ export async function handleSend() {
 }
 
 export async function sendQuickMessage(rawText) {
-    if (store.isProcessing) return;
+    if (isConversationProcessing(store.activeConvId)) return;
     const text = typeof rawText === 'string' ? rawText.trim() : '';
     if (!text) return;
     await sendUserMessage(text);
 }
 
-function setProcessingUI(isProcessing) {
+/** Syncs Send/Stop and Approve controls strictly to the currently viewed chat. */
+export function syncProcessingUI() {
     const sendBtn = document.getElementById('send-btn');
     const approveBtn = document.getElementById('approve-btn');
     if (!sendBtn || !approveBtn) return;
 
+    const activeRuns = getConversationRuns(store.activeConvId);
+    const isProcessing = activeRuns.length > 0;
+
     if (isProcessing) {
         sendBtn.disabled = false;
-        sendBtn.innerHTML = '<i data-lucide="square" class="w-5 h-5 text-gb-bgDarkest fill-current"></i> Stop';
+        sendBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        const label = activeRuns.length > 1 ? `Stop (${activeRuns.length})` : 'Stop';
+        sendBtn.innerHTML = `<i data-lucide="square" class="w-5 h-5 text-gb-bgDarkest fill-current"></i> ${label}`;
+        sendBtn.title = activeRuns.length > 1
+            ? `Stop generation (${activeRuns.length} responses running in this chat)`
+            : 'Stop generation for this chat';
         sendBtn.classList.remove('bg-gb-blue', 'hover:bg-gb-blueAccent');
         sendBtn.classList.add('bg-gb-red', 'hover:bg-gb-redAccent');
         approveBtn.disabled = true;
@@ -146,10 +180,38 @@ function setProcessingUI(isProcessing) {
         sendBtn.classList.add('bg-gb-blue', 'hover:bg-gb-blueAccent');
         sendBtn.classList.remove('bg-gb-red', 'hover:bg-gb-redAccent');
         sendBtn.innerHTML = '<i data-lucide="send" class="w-5 h-5 text-gb-bgDarkest"></i> Send';
+        sendBtn.title = 'Send prompt (Ctrl+Enter)';
         approveBtn.disabled = false;
         approveBtn.classList.remove('opacity-50', 'cursor-not-allowed');
     }
-    lucide.createIcons();
+    try {
+        lucide.createIcons({ root: sendBtn });
+    } catch (e) {
+        console.warn('Failed to render send button icon', e);
+    }
+}
+
+/** Stops all in-flight requests in a specific conversation. */
+export function stopConversationGeneration(convId) {
+    return abortConversationRuns(convId);
+}
+
+/**
+ * Stops the currently viewed in-flight variant when racing multiple responses
+ * in the active chat; otherwise stops all in-flight runs in the active chat.
+ */
+export function stopActiveConversationGeneration() {
+    const conv = getActiveConversation();
+    if (!conv) return 0;
+    const runs = getConversationRuns(conv.id);
+    if (runs.length === 0) return 0;
+
+    const slot = conv.messages[runs[0].index];
+    const visibleVid = slot ? getVariantVid(slot, getActiveVariantIndex(slot)) : '';
+    if (visibleVid && isVariantInFlight(visibleVid)) {
+        return abortRun(visibleVid) ? 1 : 0;
+    }
+    return abortConversationRuns(conv.id);
 }
 
 /**
@@ -462,7 +524,7 @@ async function handleRunFailure(conv, index, vid, model, err) {
         const hasAnything = Boolean(target)
             && (Boolean(target.content) || Boolean((target.reasoning || '').trim()));
         if (target && !hasAnything) removeBranchByVid(conv, index, vid);
-        return;
+        return true;
     }
 
     const message = (err && err.message) ? err.message : String(err);
@@ -473,6 +535,7 @@ async function handleRunFailure(conv, index, vid, model, err) {
     }
     // Only this response turns red; its siblings are untouched.
     replaceVariantFields(conv, index, vid, { content: message, model, isError: true, ts: Date.now() });
+    return false;
 }
 
 /**
@@ -518,24 +581,38 @@ function scheduleScrollToReplyTop(conv, index) {
     }
 }
 
-function finishRun(conv, index, vid) {
+function finishRun(conv, index, vid, wasAborted) {
     try {
         finalizeVariant(conv, index, vid);
     } catch (e) {
         console.error('Failed to post-process the response', e);
     }
 
+    const stillExists = store.conversations.some(c => c.id === conv.id);
     const target = findVariantTarget(conv, index, vid);
-    const onScreen = Boolean(target) && target === conv.messages[index];
+    const isActiveConv = store.activeConvId === conv.id;
+    const onScreen = isActiveConv && Boolean(target) && target === conv.messages[index];
 
-    touchConversation(conv.id);
-    saveHistory();
-    // Keep wherever the stream left the view; jumping to the bottom here is
-    // what used to strand the reader at the end of the reply.
-    renderChat(true);
-    setProcessingUI(false);
-    updateTokenCount();
-    if (onScreen) scheduleScrollToReplyTop(conv, index);
+    if (stillExists) {
+        touchConversation(conv.id);
+        saveHistory(conv);
+        if (isActiveConv) {
+            // Keep wherever the stream left the view; jumping to the bottom here
+            // is what used to strand the reader at the end of the reply.
+            renderChat(true);
+        } else if (!wasAborted && target) {
+            markConversationUnread(conv.id);
+            renderSidebar();
+        }
+    } else {
+        renderSidebar();
+    }
+
+    syncProcessingUI();
+    if (isActiveConv) {
+        updateTokenCount();
+        if (onScreen) scheduleScrollToReplyTop(conv, index);
+    }
     // Lets the Copilot quota refresh after a metered reply.
     window.dispatchEvent(new CustomEvent(COMPLETION_FINISHED_EVENT, {
         detail: { model: (target && typeof target.model === 'string') ? target.model : '' }
@@ -549,19 +626,24 @@ async function runCompletion(conv, index, vid, model) {
     // Per-endpoint preference from Settings. Copilot models are always true.
     const useStream = isStreamingModel(model);
     const sink = createVariantSink(conv, index, vid);
+    const controller = new AbortController();
 
-    setInFlightVariant(vid);
-    store.isProcessing = true;
-    store.currentAbortController = new AbortController();
-    const signal = store.currentAbortController.signal;
+    if (!registerRun({ convId: conv.id, index, vid, model, controller })) {
+        removeBranchByVid(conv, index, vid);
+        maxConcurrentAlert();
+        return;
+    }
 
-    saveHistory();
-    renderChat();
-    setProcessingUI(true);
+    saveHistory(conv);
+    if (store.activeConvId === conv.id) {
+        renderChat();
+    }
+    syncProcessingUI();
 
     // Declared outside the try so the finally block can close it whatever
     // happened. Stays null on a path that never reached the request.
     let timing = null;
+    let wasAborted = false;
 
     try {
         const prefix = conv.messages.slice(0, index);
@@ -574,7 +656,7 @@ async function runCompletion(conv, index, vid, model) {
         // the context it actually sent rather than the full thread.
         timing = createTimingSample(sentAt, estimatePromptTokens(outgoing.messages));
         const replayHistory = buildReplayHistory(outgoing.messages, model);
-        const res = await requestCompletion(model, replayHistory, useStream, signal);
+        const res = await requestCompletion(model, replayHistory, useStream, controller.signal);
         // The upstream has read the prompt by now, so its cache holds this form.
         recordSend(conv, prefix, model, outgoing, sentAt);
         if (useStream) {
@@ -583,21 +665,23 @@ async function runCompletion(conv, index, vid, model) {
             await consumeSingleResponse(res, sink, inlineTags, chatContainer, timing);
         }
     } catch (e) {
-        await handleRunFailure(conv, index, vid, model, e);
+        wasAborted = await handleRunFailure(conv, index, vid, model, e);
     } finally {
-        setInFlightVariant(null);
-        store.isProcessing = false;
-        store.currentAbortController = null;
+        unregisterRun(vid);
         // Before finishRun, whose renderChat reads the snapshot off the message.
         applyTimingPatch(conv, index, vid, timing, useStream);
-        finishRun(conv, index, vid);
+        finishRun(conv, index, vid, wasAborted);
     }
 }
 
 /** Appends a new assistant turn and generates it with the selected model. */
-export async function triggerAPI() {
-    const conv = getActiveConversation();
-    if (!conv || store.isProcessing) return;
+export async function triggerAPI(targetConv = null) {
+    const conv = (targetConv && targetConv.id) ? targetConv : getActiveConversation();
+    if (!conv || isConversationProcessing(conv.id)) return;
+    if (getActiveRunCount() >= MAX_CONCURRENT_RUNS) {
+        maxConcurrentAlert();
+        return;
+    }
 
     // Captured up front so a later model switch cannot mislabel the reply.
     const model = store.selectedModel;
@@ -611,20 +695,25 @@ export async function triggerAPI() {
 
 /**
  * Generates one more response for an existing assistant turn, as a sibling of
- * the replies already there. It sees exactly the context the original reply
- * saw: everything before the turn, with that turn's later prunes undone.
+ * the replies already there. Multiple models may race on the same slot
+ * concurrently; other turns stay blocked until those runs settle.
  */
 export async function addModelResponse(index, modelId) {
-    if (store.isProcessing) {
-        alert('Please stop the current generation before adding a response.');
-        return false;
-    }
     if (typeof modelId !== 'string' || !modelId) return false;
 
     const conv = getActiveConversation();
     if (!conv || !Array.isArray(conv.messages)) return false;
     const slot = conv.messages[index];
     if (!slot || slot.role !== 'assistant') return false;
+
+    if (!canRunAtSlot(conv.id, index)) {
+        if (getActiveRunCount() >= MAX_CONCURRENT_RUNS) {
+            maxConcurrentAlert();
+        } else {
+            alert('Please stop the current generation on the active turn before adding a response to a different turn.');
+        }
+        return false;
+    }
 
     if (getVariantCount(slot) >= MAX_VARIANTS) {
         alert(`This turn already has the maximum of ${MAX_VARIANTS} responses.`);

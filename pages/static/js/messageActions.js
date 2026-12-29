@@ -2,7 +2,8 @@ import { store, getActiveConversation, touchConversation } from './storage.js';
 import { updateTokenCount } from './tokens.js';
 import { showConfirmModal } from './modals.js';
 import { saveHistory, saveConversations, renderSidebar } from './sidebar.js';
-import { renderChat, triggerAPI, addModelResponse } from './chat.js';
+import { MAX_CONCURRENT_RUNS, isConversationProcessing, canRunAtSlot, getActiveRunCount } from './activeRuns.js';
+import { renderChat, triggerAPI, addModelResponse, syncProcessingUI } from './chat.js';
 import { getVariantCount, getActiveVariantIndex } from './messageTree.js';
 import { removeBranch } from './branchOps.js';
 import { handleExecutionPayload } from './execution.js';
@@ -28,7 +29,7 @@ export function closeActiveDropdown() {
 export { copyTextToClipboard };
 
 function blockedWhileProcessing(actionLabel) {
-    if (store.isProcessing) {
+    if (isConversationProcessing(store.activeConvId)) {
         alert(`Please stop the current generation before ${actionLabel}.`);
         return true;
     }
@@ -41,7 +42,6 @@ function buildCopyButton(msg) {
     copyBtn.className = 'h-8 px-3 text-gb-fgDark hover:text-gb-fgLightest rounded-xl hover:bg-gb-bgLight1 transition-all duration-200 active:scale-95 flex items-center justify-center gap-2 text-xs font-bold shrink-0';
     copyBtn.innerHTML = '<i data-lucide="copy" class="w-4 h-4"></i> <span>Copy</span>';
     copyBtn.onclick = async () => {
-        if (store.isProcessing) return;
         // Always copies the FULL untouched payload, not the trimmed display text.
         const success = await copyTextToClipboard(msg.content);
         if (!success) return;
@@ -131,11 +131,16 @@ function buildRerunButton(msg, contentDiv, isUser) {
     if (!isUser) {
         // Non-destructive: the new reply becomes a sibling tab on this turn.
         rerunBtn.onclick = () => {
-            if (blockedWhileProcessing('re-running')) return;
             const currentActive = getActiveConversation();
             if (!currentActive) return;
             const slotIndex = currentActive.messages.indexOf(msg);
             if (slotIndex < 0) return;
+            if (!canRunAtSlot(currentActive.id, slotIndex)) {
+                alert(getActiveRunCount() >= MAX_CONCURRENT_RUNS
+                    ? `Maximum of ${MAX_CONCURRENT_RUNS} concurrent generations reached. Please stop or wait for one to finish.`
+                    : 'Please stop the current generation on the active turn before re-running a different turn.');
+                return;
+            }
             const modelId = msg.model || store.selectedModel;
             addModelResponse(slotIndex, modelId).catch(e => console.error('Failed to add a response', e));
         };
@@ -252,6 +257,7 @@ function buildBranchButton(msg, closeMenu) {
         saveConversations();
         renderSidebar();
         renderChat();
+        syncProcessingUI();
         updateTokenCount();
     };
 

@@ -97,7 +97,10 @@
             </button>
         </div>
         <div class="px-4 pt-3 pb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-gb-fgDark shrink-0">
-            <span>Recent</span>
+            <span class="flex items-center gap-1.5">
+                <span>Recent</span>
+                <span id="active-runs-badge" class="hidden inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-gb-aquaAccent/15 text-gb-aquaAccent border border-gb-aquaAccent/30 font-mono normal-case tracking-normal text-[10px] font-semibold"></span>
+            </span>
             <span class="font-mono normal-case tracking-normal text-gb-bgLight3">Ctrl+K search</span>
         </div>
         <div id="conv-list" class="flex-1 overflow-y-auto p-3 pt-1 flex flex-col gap-2 scrollbar-hide"></div>

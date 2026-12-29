@@ -1,6 +1,7 @@
+import { isConversationProcessing, abortConversationRuns, clearConversationUnread } from './activeRuns.js';
 import { store, getActiveConversation, persistActiveConvId, sanitizeFavoriteModels, sanitizeIdentityPrefs, sanitizeGenerationPrefs } from './storage.js';
 import { renderSidebar } from './sidebar.js';
-import { renderChat, updateHeaderTitle } from './chat.js';
+import { renderChat, updateHeaderTitle, syncProcessingUI } from './chat.js';
 import { updateTokenCount } from './tokens.js';
 import { renderModelMatrix, updateSelectedModelUI } from './models.js';
 import { applyActiveTokenLimit } from './tokens.js';
@@ -20,14 +21,13 @@ function handleConvUpdated(conv) {
         const existing = store.conversations[existingIdx];
         const isCurrentActive = (store.activeConvId === conv.id);
 
-        // If we are actively streaming a response in this window for this conversation, don't clobber local stream
-        if (isCurrentActive && store.isProcessing) {
+        // If we are actively streaming any response in this window for this
+        // conversation (foreground or background), don't clobber its local object.
+        if (isConversationProcessing(conv.id)) {
             existing.title = conv.title;
             existing.folderId = conv.folderId;
             renderSidebar();
-            // Only the title and folder were merged, so renderChat is skipped and
-            // cannot refresh the header for us.
-            updateHeaderTitle();
+            if (isCurrentActive) updateHeaderTitle();
             return;
         }
 
@@ -43,7 +43,7 @@ function handleConvUpdated(conv) {
     renderSidebar();
     if (store.activeConvId === conv.id) {
         updateHeaderTitle();
-        if (!store.isProcessing) {
+        if (!isConversationProcessing(conv.id)) {
             renderChat(true);
             updateTokenCount();
         }
@@ -53,13 +53,17 @@ function handleConvUpdated(conv) {
 function handleConvDeleted(data) {
     if (!data || !data.id) return;
     const convId = data.id;
+    abortConversationRuns(convId);
+    clearConversationUnread(convId);
     store.conversations = store.conversations.filter(c => c.id !== convId);
     
     if (store.activeConvId === convId) {
         store.activeConvId = store.conversations.length > 0 ? store.conversations[0].id : '';
         persistActiveConvId();
         renderChat();
+        updateTokenCount();
     }
+    syncProcessingUI();
     renderSidebar();
 }
 

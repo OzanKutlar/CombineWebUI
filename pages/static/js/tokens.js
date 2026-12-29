@@ -1,4 +1,5 @@
 import { DEFAULT_TOKEN_LIMIT, PENDING_REFRESH_MS, PRUNE_PENDING_EVENT } from './config.js';
+import { isConversationProcessing } from './activeRuns.js';
 import { store, getActiveConversation, getStoredTokenLimit, saveModelTokenLimit } from './storage.js';
 import { getPendingSummary, formatCountdown } from './pruneCache.js';
 import { composePrompt } from './composer.js';
@@ -25,9 +26,10 @@ function setTokenLimitExceededState(isExceeded) {
     const approveBtn = document.getElementById('approve-btn');
     if (!tokenCount || !sendBtn || !approveBtn) return;
 
+    const isActiveBusy = isConversationProcessing(store.activeConvId);
     if (isExceeded) {
         tokenCount.className = 'text-xs text-gb-redAccent font-bold uppercase tracking-wider';
-        if (!store.isProcessing) {
+        if (!isActiveBusy) {
             sendBtn.disabled = true;
             sendBtn.classList.add('opacity-50', 'cursor-not-allowed');
         }
@@ -37,7 +39,7 @@ function setTokenLimitExceededState(isExceeded) {
     }
 
     tokenCount.className = 'text-xs text-gb-fgDark font-semibold uppercase tracking-wider';
-    if (!store.isProcessing) {
+    if (!isActiveBusy) {
         sendBtn.disabled = false;
         sendBtn.classList.remove('opacity-50', 'cursor-not-allowed');
         approveBtn.disabled = false;
@@ -108,17 +110,20 @@ function setTokenText(text) {
 }
 
 let tokenCalcTimeout = null;
+let tokenCalcSeq = 0;
 
 export function updateTokenCount() {
     const tokenCount = document.getElementById('token-count');
     const promptInput = document.getElementById('prompt-input');
     if (!tokenCount || !promptInput) return;
 
+    const seq = ++tokenCalcSeq;
     applyActiveTokenLimit();
     const currentLimit = store.activeTokenLimit;
     // Counts what will actually be sent, including any staged pasted payload.
     const text = composePrompt(promptInput.value);
     const active = getActiveConversation();
+    const convId = active ? active.id : '';
     const history = active ? active.messages : [];
 
     let roughTokens = countTokens(text);
@@ -141,6 +146,7 @@ export function updateTokenCount() {
     clearTimeout(tokenCalcTimeout);
     tokenCalcTimeout = setTimeout(async () => {
         try {
+            if (seq !== tokenCalcSeq || store.activeConvId !== convId) return;
             const tempMessages = history.map(m => ({ role: m.role, content: m.content }));
             if (text.trim()) {
                 tempMessages.push({ role: 'user', content: text });
@@ -160,8 +166,10 @@ export function updateTokenCount() {
                 })
             });
 
+            if (seq !== tokenCalcSeq || store.activeConvId !== convId) return;
             if (res.ok) {
                 const data = await res.json();
+                if (seq !== tokenCalcSeq || store.activeConvId !== convId) return;
                 const exactTokens = data.total_tokens;
                 applyActiveTokenLimit();
                 const latestLimit = store.activeTokenLimit;

@@ -6,7 +6,8 @@ import { createModelAvatar, deriveShortName } from './avatar.js';
 import { migrateLegacyThinking, escapeThinkingTags, getInlineTags } from './reasoning.js';
 import { parseCombineCopyPrompt } from './promptParser.js';
 import { saveHistory } from './sidebar.js';
-import { renderChat, addModelResponse } from './chat.js';
+import { MAX_CONCURRENT_RUNS, isConversationProcessing, canRunAtSlot, getActiveRunCount } from './activeRuns.js';
+import { renderChat, addModelResponse, syncProcessingUI } from './chat.js';
 import { openModelModal } from './models.js';
 import {
     MAX_VARIANTS,
@@ -222,7 +223,7 @@ function createAccordion(title, iconName, subtitle, buildBody) {
 }
 
 function toggleMessageFile(msgIndex, file) {
-    if (store.isProcessing) {
+    if (isConversationProcessing(store.activeConvId)) {
         alert('Please stop the current generation before changing the context.');
         return;
     }
@@ -604,7 +605,7 @@ function buildApplyNowButton(conv) {
     btn.innerHTML = '<i data-lucide="zap" class="w-3.5 h-3.5 text-gb-yellowAccent"></i> Apply now';
     btn.title = 'Break the cache and send these files pruned on the next request';
     btn.onclick = () => {
-        if (store.isProcessing) {
+        if (conv && isConversationProcessing(conv.id)) {
             alert('Please stop the current generation before changing the context.');
             return;
         }
@@ -1161,13 +1162,14 @@ function selectVariant(msg, index, k) {
     if (!conv || conv.messages[index] !== msg) return;
     // The turn being generated is always last, so swapping it cannot strand a
     // tail. Anywhere else the thread must stay put until the request settles.
-    if (store.isProcessing && !slotHasInFlightVariant(msg)) {
+    if (isConversationProcessing(conv.id) && !slotHasInFlightVariant(msg)) {
         alert(PROCESSING_SWITCH_MESSAGE);
         return;
     }
     if (!switchBranch(conv, index, k)) return;
-    saveHistory();
+    saveHistory(conv);
     renderChat(true);
+    syncProcessingUI();
     updateTokenCount();
 }
 
@@ -1233,8 +1235,13 @@ function createAddVariantTab(msg) {
 
     add.onclick = (e) => {
         e.stopPropagation();
-        if (store.isProcessing) {
-            alert('Please stop the current generation before adding a response.');
+        const activeConv = getActiveConversation();
+        const currentIndex = activeConv ? activeConv.messages.indexOf(msg) : -1;
+        if (!activeConv || currentIndex < 0) return;
+        if (!canRunAtSlot(activeConv.id, currentIndex)) {
+            alert(getActiveRunCount() >= MAX_CONCURRENT_RUNS
+                ? `Maximum of ${MAX_CONCURRENT_RUNS} concurrent generations reached. Please stop or wait for one to finish.`
+                : 'Please stop the current generation on the active turn before adding a response to a different turn.');
             return;
         }
         if (getVariantCount(msg) >= MAX_VARIANTS) {
@@ -1283,7 +1290,17 @@ function createVariantTabs(msg, index) {
  */
 function createTimingFooter(msg, index) {
     const stats = sanitizeStats(msg && msg.timing);
-    if (!stats) return null;
+    if (!stats) {
+        const vid = getVariantVid(msg, getActiveVariantIndex(msg));
+        if (!isVariantInFlight(vid)) return null;
+        const row = document.createElement('div');
+        row.id = `msg-timing-${index}`;
+        row.className = 'hidden mt-1 flex items-center gap-2 text-[11px] font-mono text-gb-fgDark';
+        const text = document.createElement('span');
+        text.className = 'timing-text truncate';
+        row.appendChild(text);
+        return row;
+    }
 
     const label = timingLabel(stats);
     if (!label) return null;
