@@ -25,6 +25,7 @@ import { OPEN_REHAB_EXECUTION_EVENT } from './config.js';
 import { findSessionForExecution } from './rehabStore.js';
 import { extractAllPrunePayloads, handlePrunePayload, getPruneTargets } from './prune.js';
 import { getSelectItems } from './selectPayload.js';
+import { buildSelectAgentButton, buildExecutionAgentButton } from './agentMode.js';
 import { enhanceCodeBlocks } from './codeblock.js';
 import { getPendingSummary, countPendingAt, requestPruneCommit, formatCountdown } from './pruneCache.js';
 import { sanitizeStats, timingLabel, timingDetail } from './timing.js';
@@ -561,7 +562,12 @@ function renderAssistantMessage(content, msg, msgIndex) {
         } else if (region.type === 'prune') {
             content.appendChild(createPruneCard(region.item, msg, region.payload.fullBlock || region.payload.raw));
         } else if (region.type === 'select') {
-            content.appendChild(createSelectCard(region.item, displayContent.slice(region.start, region.end)));
+            const activeConv = getActiveConversation();
+            content.appendChild(createSelectCard(region.item, displayContent.slice(region.start, region.end), {
+                convId: activeConv ? activeConv.id : '',
+                msgIndex,
+                start: region.start
+            }));
         }
 
         cursor = region.end;
@@ -895,7 +901,7 @@ function selectSummaryText(counts) {
     return parts.length > 0 ? parts.join(' · ') : 'nothing requested';
 }
 
-function buildSelectHeader(counts, rawBlock) {
+function buildSelectHeader(counts, rawBlock, item, selectCtx) {
     const header = document.createElement('div');
     header.className = 'p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gb-bgLight2';
 
@@ -905,20 +911,37 @@ function buildSelectHeader(counts, rawBlock) {
 
     const textCol = document.createElement('div');
     textCol.className = 'flex flex-col min-w-0';
-    textCol.appendChild(selectTextSpan(`Context Request · ${selectPlural(counts.total, 'item', 'items')}`, 'text-sm font-bold text-gb-fgLightest'));
+    const titleRow = document.createElement('div');
+    titleRow.className = 'flex items-center gap-2 flex-wrap';
+    titleRow.appendChild(selectTextSpan(`Context Request · ${selectPlural(counts.total, 'item', 'items')}`, 'text-sm font-bold text-gb-fgLightest'));
+    if (item && typeof item.repository === 'string' && item.repository.trim()) {
+        const badge = document.createElement('span');
+        badge.className = 'prune-badge prune-badge-repo';
+        badge.textContent = item.repository.trim();
+        badge.title = 'Target repository: ' + item.repository.trim();
+        titleRow.appendChild(badge);
+    }
+    textCol.appendChild(titleRow);
     textCol.appendChild(selectTextSpan(selectSummaryText(counts), 'text-xs font-mono text-gb-fgDark'));
     infoDiv.appendChild(textCol);
 
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'flex items-center gap-2 shrink-0 flex-wrap';
+    const cardKey = selectCtx ? `${selectCtx.convId}:${selectCtx.msgIndex}:select:${selectCtx.start}` : '';
+    const agentBtn = buildSelectAgentButton(item, rawBlock, cardKey);
+    if (agentBtn) actionsRow.appendChild(agentBtn);
+    actionsRow.appendChild(buildCopyPayloadButton(rawBlock));
+
     header.appendChild(infoDiv);
-    header.appendChild(buildCopyPayloadButton(rawBlock));
+    header.appendChild(actionsRow);
     return header;
 }
 
 /**
  * Card for a SELECT payload: the files, symbols and searches the model asked
- * for. Read-only; the request is fulfilled outside the app.
+ * for. Read-only, with direct routing to a connected repo agent when enabled.
  */
-function createSelectCard(item, rawBlock) {
+function createSelectCard(item, rawBlock, selectCtx) {
     const files = Array.isArray(item && item.files) ? item.files : [];
     const functions = Array.isArray(item && item.functions) ? item.functions.filter(f => f && typeof f === 'object') : [];
     const search = Array.isArray(item && item.search) ? item.search.filter(s => s && typeof s === 'object') : [];
@@ -926,7 +949,7 @@ function createSelectCard(item, rawBlock) {
 
     const card = document.createElement('div');
     card.className = 'mt-2 mb-2 bg-gb-bgDarkest border border-gb-bgLight2 rounded-lg overflow-hidden shadow-sm not-prose';
-    card.appendChild(buildSelectHeader(counts, rawBlock));
+    card.appendChild(buildSelectHeader(counts, rawBlock, item, selectCtx));
 
     if (files.length > 0) card.appendChild(buildSelectSection('Files', files.map(p => createSelectFileRow(p))));
     if (functions.length > 0) card.appendChild(buildSelectSection('Symbols', functions.map(f => createSelectFunctionRow(f))));
@@ -1010,7 +1033,10 @@ function createExecutionCard(itemOrMsg, fallbackRaw, execCtx) {
 
     const rawToCopy = info.fullBlock || info.raw || fallbackRaw || (itemOrMsg && itemOrMsg.content) || '';
     const actionsRow = document.createElement('div');
-    actionsRow.className = 'flex items-center gap-2 shrink-0';
+    actionsRow.className = 'flex items-center gap-2 shrink-0 flex-wrap';
+    const execCardKey = execCtx ? `${execCtx.convId}:${execCtx.msgIndex}:exec:${execCtx.payloadIndex || 0}` : '';
+    const agentBtn = buildExecutionAgentButton(info, rawToCopy, execCardKey);
+    if (agentBtn) actionsRow.appendChild(agentBtn);
     const hasExamFiles = files.some(f => f && f.action !== 'command');
     if (execCtx && Number.isInteger(execCtx.msgIndex) && hasExamFiles) {
         actionsRow.appendChild(buildRehabCardButton(rawToCopy, execCtx));

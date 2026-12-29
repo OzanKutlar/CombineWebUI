@@ -7,6 +7,7 @@ import { renderModelMatrix, updateSelectedModelUI } from './models.js';
 import { applyActiveTokenLimit } from './tokens.js';
 import { applyTheme, normalizeTheme } from './theme.js';
 import { STORAGE_KEY_THEME, STORAGE_KEY_FAVORITE_MODELS, STORAGE_KEY_IDENTITY_PREFS, STORAGE_KEY_GENERATION_PREFS, STORAGE_KEY_REHAB_MODEL, REHAB_UPDATED_EVENT } from './config.js';
+import { handleAgentStateUpdate, handleAgentTaskUpdate } from './agentMode.js';
 
 let eventSource = null;
 let reconnectTimer = null;
@@ -222,6 +223,12 @@ export function initRealtimeSync() {
                     case 'rehab_updated':
                     case 'rehab_deleted':
                         window.dispatchEvent(new CustomEvent(REHAB_UPDATED_EVENT, { detail: { type: eventType, data } }));
+                        break;
+                    case 'agent_state_updated':
+                        handleAgentStateUpdate(data);
+                        break;
+                    case 'agent_task_updated':
+                        handleAgentTaskUpdate(data);
                         break;
                     default:
                         break;

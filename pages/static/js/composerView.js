@@ -242,6 +242,28 @@ function appendIntoInput(input, raw, parsed) {
     return true;
 }
 
+/**
+ * Stages or merges a structured combineCopy context payload returned by an
+ * agent directly into the prompt composer without using the clipboard.
+ */
+export function stageOrAppendContext(raw) {
+    const parsed = parsePasteText(raw);
+    if (!isStageablePaste(parsed)) {
+        return { ok: false, mode: 'none', fileCount: 0 };
+    }
+    const fileCount = Array.isArray(parsed.files) ? parsed.files.length : 0;
+    const input = promptBox();
+    if (!hasStaged()) {
+        if (input) stageIntoInput(input, raw, parsed, false);
+        else stagePayload(raw, parsed);
+        return { ok: true, mode: 'staged', fileCount };
+    }
+    if (appendIntoInput(input, raw, parsed)) {
+        return { ok: true, mode: 'appended', fileCount };
+    }
+    return { ok: false, mode: 'unchanged', fileCount };
+}
+
 /** Plain text falls through to the browser; only structured payloads are staged. */
 function handlePaste(event) {
     const input = event.currentTarget || promptBox();

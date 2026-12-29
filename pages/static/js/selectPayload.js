@@ -77,6 +77,7 @@ function normalizeSearch(list) {
 export function normalizeSelectPayload(data) {
     const source = (data && typeof data === 'object') ? data : {};
     return {
+        repository: cleanString(source.repository),
         files: normalizeFiles(source.files),
         functions: normalizeFunctions(source.functions),
         search: normalizeSearch(source.search)
@@ -159,11 +160,22 @@ function parseXmlSearchBlock(block) {
     }));
 }
 
+function stripXmlSections(raw, tags) {
+    let stripped = raw;
+    tags.forEach(tag => {
+        stripped = stripped.replace(new RegExp('<' + tag + '>[\\s\\S]*?</' + tag + '>', 'gi'), '');
+    });
+    return stripped;
+}
+
 function parseSelectXml(raw) {
     if (xmlField(raw, 'phase').toUpperCase() !== SELECT_MARKER) return null;
+    const header = stripXmlSections(raw, ['files', 'functions', 'searches', 'search']);
     const search = [];
     tagValues(raw, 'search').forEach(block => search.push(...parseXmlSearchBlock(block)));
+    tagValues(raw, 'query_item').forEach(block => search.push(...parseXmlSearchBlock(block)));
     return normalizeSelectPayload({
+        repository: xmlField(header, 'repository'),
         files: tagValues(raw, 'file').map(body => parseXmlFile(body)),
         functions: tagValues(raw, 'function').map(body => parseXmlFunction(body)),
         search

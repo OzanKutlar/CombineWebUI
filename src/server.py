@@ -31,6 +31,7 @@ from src.history import (
     save_conversation,
     save_history_index
 )
+from src.agent_hub import POLL_TIMEOUT_DEFAULT, agent_registry
 from src.copilot_quota import fetch_usage, normalize_quota, paired_url
 from src.model_credits import CREDIT_UNIT, clean_credit_map, credit_config
 from src.rehab import (
@@ -57,7 +58,7 @@ DEFAULT_PRUNE_POLICY = "deferred"
 
 # Sections with dedicated endpoints. The settings modal posts back the copy it
 # loaded when it opened, which must never overwrite newer values.
-PROTECTED_SETTINGS_KEYS = ("model_pricing", "model_credits", "ui_preferences", COPILOT_SEED_FLAG)
+PROTECTED_SETTINGS_KEYS = ("model_pricing", "model_credits", "ui_preferences", "agent_mode", COPILOT_SEED_FLAG)
 
 app = FastAPI(title="CombineWebUI")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -561,3 +562,180 @@ async def rehab_intake(request: Request):
     if saved is None:
         return _error("Rehab intake requires at least one valid file entry", 400)
     return _ok(session=saved)
+
+
+# ---------------------------------------------------------------------------
+# Agentic Mode (combineCopy --agent bridge, closed by default)
+# ---------------------------------------------------------------------------
+
+def _agent_mode_enabled():
+    return bool(load_settings().get("agent_mode", False))
+
+
+def _agent_token(request: Request):
+    header = request.headers.get("x-agent-token", "").strip()
+    if header:
+        return header
+    auth = request.headers.get("authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def _broadcast_agent_state():
+    broadcast_event("agent_state_updated", {
+        "enabled": _agent_mode_enabled(),
+        "agents": agent_registry.list_agents()
+    })
+
+
+@app.get("/v1/agents")
+async def list_agents():
+    return JSONResponse({
+        "enabled": _agent_mode_enabled(),
+        "agents": agent_registry.list_agents()
+    })
+
+
+@app.put("/v1/agents/config")
+async def put_agents_config(request: Request):
+    data = await _json_body(request)
+    if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+        return _error("Expected an object with boolean 'enabled'", 400)
+    enabled = data["enabled"]
+    settings = load_settings()
+    settings["agent_mode"] = enabled
+    if not save_settings(settings):
+        return _error("Failed to save agent_mode setting", 500)
+    failed_tasks = []
+    if not enabled:
+        _, failed_tasks = agent_registry.clear_all("Agentic Mode was disabled on CombineWebUI.")
+    _broadcast_agent_state()
+    for task in failed_tasks:
+        broadcast_event("agent_task_updated", task)
+    return _ok(enabled=enabled, agents=agent_registry.list_agents())
+
+
+@app.get("/v1/agents/tasks/{task_id}")
+async def get_agent_task(task_id: str):
+    task = agent_registry.get_task(task_id)
+    if task is None:
+        return _error("Agent task not found", 404)
+    return JSONResponse({"status": "ok", "task": task})
+
+
+@app.post("/v1/agents/register")
+async def register_agent(request: Request):
+    if not _agent_mode_enabled():
+        return _error("Agentic Mode is disabled on CombineWebUI. Enable it from the Agent button in the web UI.", 403)
+    data = await _json_body(request)
+    try:
+        agent, token = agent_registry.register(data)
+    except ValueError as e:
+        return _error(str(e), 400)
+    except OverflowError as e:
+        return _error(str(e), 429)
+    logger.info(f"[Agent] Connected: {agent['repo_name']} ({agent['root_dir']}) [{agent['apply_ui']}]")
+    _broadcast_agent_state()
+    return _ok(agent_id=agent["id"], token=token, agent=agent, poll_timeout=POLL_TIMEOUT_DEFAULT)
+
+
+@app.get("/v1/agents/{agent_id}/poll")
+async def poll_agent_task(agent_id: str, request: Request, timeout: float = POLL_TIMEOUT_DEFAULT):
+    if not _agent_mode_enabled():
+        return _error("Agentic Mode is disabled on CombineWebUI.", 403)
+    if not agent_registry.has_agent(agent_id):
+        return _error("Agent is not registered.", 404)
+    if not agent_registry.verify_token(agent_id, _agent_token(request)):
+        return _error("Invalid agent token.", 401)
+    dispatch, state_changed, task_snapshot = await agent_registry.poll_task(agent_id, timeout=timeout)
+    if state_changed:
+        _broadcast_agent_state()
+    if task_snapshot is not None:
+        broadcast_event("agent_task_updated", task_snapshot)
+    return _ok(task=dispatch)
+
+
+@app.post("/v1/agents/{agent_id}/heartbeat")
+async def agent_heartbeat(agent_id: str, request: Request):
+    if not _agent_mode_enabled():
+        return _error("Agentic Mode is disabled on CombineWebUI.", 403)
+    if not agent_registry.has_agent(agent_id):
+        return _error("Agent is not registered.", 404)
+    if not agent_registry.verify_token(agent_id, _agent_token(request)):
+        return _error("Invalid agent token.", 401)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    status = data.get("status") if isinstance(data, dict) else None
+    agent, changed = agent_registry.heartbeat(agent_id, status=status)
+    if changed:
+        _broadcast_agent_state()
+    return _ok(agent=agent)
+
+
+@app.delete("/v1/agents/{agent_id}")
+async def disconnect_agent(agent_id: str, request: Request):
+    if not agent_registry.has_agent(agent_id):
+        return _error("Agent not found.", 404)
+    token = _agent_token(request)
+    # Browser UI may disconnect agents without knowing their bearer token only
+    # when no agent token header is supplied; agents supplying a wrong token fail.
+    if token and not agent_registry.verify_token(agent_id, token):
+        return _error("Invalid agent token.", 401)
+    removed, failed_tasks = agent_registry.unregister(agent_id, reason="Disconnected by user or agent.")
+    if not removed:
+        return _error("Agent not found.", 404)
+    logger.info(f"[Agent] Disconnected: {agent_id}")
+    _broadcast_agent_state()
+    for task in failed_tasks:
+        broadcast_event("agent_task_updated", task)
+    return _ok()
+
+
+@app.post("/v1/agents/{agent_id}/tasks")
+async def enqueue_agent_task(agent_id: str, request: Request):
+    if not _agent_mode_enabled():
+        return _error("Agentic Mode is disabled on CombineWebUI.", 403)
+    data = await _json_body(request)
+    if not isinstance(data, dict):
+        return _error("Task payload must be an object", 400)
+    task_type = str(data.get("type") or "").strip().lower()
+    try:
+        task = agent_registry.enqueue_task(
+            agent_id,
+            task_type,
+            payload=data.get("payload"),
+            raw=data.get("raw", ""),
+            options=data.get("options")
+        )
+    except KeyError:
+        return _error("Target agent is not connected.", 404)
+    except ValueError as e:
+        return _error(str(e), 400)
+    except OverflowError as e:
+        return _error(str(e), 429)
+    broadcast_event("agent_task_updated", task)
+    return _ok(task_id=task["id"], task=task)
+
+
+@app.post("/v1/agents/{agent_id}/tasks/{task_id}/result")
+async def post_agent_task_result(agent_id: str, task_id: str, request: Request):
+    if not _agent_mode_enabled():
+        return _error("Agentic Mode is disabled on CombineWebUI.", 403)
+    if not agent_registry.has_agent(agent_id):
+        return _error("Agent is not registered.", 404)
+    if not agent_registry.verify_token(agent_id, _agent_token(request)):
+        return _error("Invalid agent token.", 401)
+    data = await _json_body(request)
+    try:
+        task, state_changed = agent_registry.complete_task(agent_id, task_id, data)
+    except ValueError as e:
+        return _error(str(e), 400)
+    if task is None:
+        return _error("Agent task not found.", 404)
+    if state_changed:
+        _broadcast_agent_state()
+    broadcast_event("agent_task_updated", task)
+    return _ok(task=task)

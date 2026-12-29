@@ -140,3 +140,8 @@ export const OPEN_REHAB_EXECUTION_EVENT = 'ag:open-rehab-execution';
 export const REHAB_MAX_DIGEST_CHARS = 24000;
 export const REHAB_MAX_TOKENS_GENERATE = 4096;
 export const REHAB_MAX_TOKENS_GRADE = 2048;
+
+// Agentic Mode (combineCopy --agent bridge).
+export const STORAGE_KEY_AGENT_AUTOSEND = 'copilot_agent_autosend_v1';
+export const AGENT_STATE_EVENT = 'ag:agent-state-updated';
+export const AGENT_TASK_EVENT = 'ag:agent-task-updated';

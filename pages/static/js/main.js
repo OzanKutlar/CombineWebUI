@@ -14,7 +14,8 @@ import { wireChatNav } from './chatNav.js';
 import { closeActiveDropdown } from './messageActions.js';
 import { closePopupMenu } from './popupMenu.js';
 import { wirePruneDrawer, closePruneDrawer, isPruneDrawerOpen, renderPruneDrawer } from './pruneDrawer.js';
-import { PRUNE_PENDING_EVENT, OPEN_CREDIT_SETTINGS_EVENT, REHAB_UPDATED_EVENT } from './config.js';
+import { PRUNE_PENDING_EVENT, OPEN_CREDIT_SETTINGS_EVENT, REHAB_UPDATED_EVENT, AGENT_STATE_EVENT } from './config.js';
+import { initAgentMode, isAgentModalOpen, closeAgentModal } from './agentMode.js';
 import { wireCodeBlocks } from './codeblock.js';
 import { wireSearchModal, closeSearchModal, isSearchModalOpen } from './search.js';
 import { wireTokenCounterModal, closeTokenCounterModal } from './tokenCounterModal.js';
@@ -41,6 +42,7 @@ function wireEvents() {
     wireImportChat();
     wireQuotaMeter();
     wireRehabModal();
+    initAgentMode();
 
     // The Copilot tab's Set credit rates links land on Settings > Credits.
     // openSettingsModal picks its default tab before its first await, so the
@@ -65,6 +67,15 @@ function wireEvents() {
         if (isConversationProcessing(store.activeConvId)) return;
         const active = getActiveConversation();
         if (active && Array.isArray(active.messages) && active.messages.some(m => m && m.executionInfo)) {
+            renderChat(true);
+        }
+    });
+
+    // Show or hide agent routing buttons on payload cards when agents change.
+    window.addEventListener(AGENT_STATE_EVENT, () => {
+        if (isConversationProcessing(store.activeConvId)) return;
+        const active = getActiveConversation();
+        if (active && Array.isArray(active.messages) && active.messages.some(m => m && (m.executionInfo || m.selectInfo))) {
             renderChat(true);
         }
     });
@@ -94,6 +105,10 @@ function wireEvents() {
         }
         if (isRehabModalOpen()) {
             closeRehabModal();
+            return;
+        }
+        if (isAgentModalOpen()) {
+            closeAgentModal();
             return;
         }
         closeActiveDropdown();

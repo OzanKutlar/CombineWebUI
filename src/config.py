@@ -170,7 +170,9 @@ _SETTINGS_FACTORIES = (
     ("ui_preferences", _default_ui_preferences),
     ("model_pricing", _default_model_pricing),
     ("model_credits", _default_model_credits),
-    ("non_stream_timeout", lambda: DEFAULT_NON_STREAM_TIMEOUT)
+    ("non_stream_timeout", lambda: DEFAULT_NON_STREAM_TIMEOUT),
+    # Closed by default: combineCopy --agent cannot register until enabled.
+    ("agent_mode", lambda: False)
 )
 
 

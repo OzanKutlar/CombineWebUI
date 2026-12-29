@@ -3083,3 +3083,101 @@ body {
     border-color: rgb(var(--gb-aqua-accent) / 0.4);
     background: rgb(var(--gb-aqua-accent) / 0.08);
 }
+
+/* Agentic Mode (combineCopy --agent bridge) */
+.agent-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.agent-dot-off {
+    background: rgb(var(--gb-bg-light-3));
+}
+
+.agent-dot-on {
+    background: rgb(var(--gb-green-accent));
+    box-shadow: 0 0 0 2px rgb(var(--gb-green-accent) / 0.25);
+}
+
+.agent-modal-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg-darkest));
+}
+
+.agent-card-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 12px;
+    border: 1px solid rgb(var(--gb-green-accent) / 0.45);
+    background: rgb(var(--gb-green-accent) / 0.14);
+    color: rgb(var(--gb-green-accent));
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.agent-card-btn:hover:not(:disabled) {
+    background: rgb(var(--gb-green-accent) / 0.24);
+    border-color: rgb(var(--gb-green-accent));
+}
+
+.agent-card-btn:active:not(:disabled) {
+    transform: scale(0.95);
+}
+
+.agent-card-btn:disabled {
+    cursor: wait;
+    opacity: 0.85;
+}
+
+.agent-card-btn-busy {
+    border-color: rgb(var(--gb-aqua-accent) / 0.45);
+    background: rgb(var(--gb-aqua-accent) / 0.14);
+    color: rgb(var(--gb-aqua-accent));
+}
+
+.agent-card-btn-ok {
+    border-color: rgb(var(--gb-green-accent) / 0.55);
+    background: rgb(var(--gb-green-accent) / 0.18);
+    color: rgb(var(--gb-green-accent));
+}
+
+.agent-card-btn-warn {
+    border-color: rgb(var(--gb-yellow-accent) / 0.5);
+    background: rgb(var(--gb-yellow-accent) / 0.14);
+    color: rgb(var(--gb-yellow-accent));
+}
+
+.agent-card-btn-error {
+    border-color: rgb(var(--gb-red-accent) / 0.5);
+    background: rgb(var(--gb-red-accent) / 0.14);
+    color: rgb(var(--gb-red-accent));
+}
+
+.agent-picker-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 40;
+    min-width: 200px;
+    max-width: 280px;
+    padding: 4px;
+    border-radius: 8px;
+    border: 1px solid rgb(var(--gb-bg-light-3));
+    background: rgb(var(--gb-bg));
+    box-shadow: var(--gb-shadow-lg);
+}
