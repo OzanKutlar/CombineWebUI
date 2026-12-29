@@ -7,7 +7,8 @@ import { AGENT_STATE_EVENT, AGENT_TASK_EVENT, STORAGE_KEY_AGENT_AUTOSEND } from 
 import { stageOrAppendContext } from './composerView.js';
 import { handleSend } from './chat.js';
 import { isConversationProcessing } from './activeRuns.js';
-import { store } from './storage.js';
+import { getActiveConversation, store } from './storage.js';
+import { createNewChat } from './sidebar.js';
 
 const state = {
     enabled: false,
@@ -17,6 +18,16 @@ const state = {
     taskIdByCardKey: new Map(),
     cardTypeByTaskId: new Map(),
     handledSelectTasks: new Set(),
+    handledBootstrapTasks: new Set(),
+    bootstrapTaskId: null,
+    selectedBootstrapAgentId: '',
+    bootstrapOptions: {
+        cli: false,
+        xml: null,
+        function_map: false,
+        prune: false,
+        diff: false,
+    },
 };
 
 let activePickerCleanup = null;
@@ -156,6 +167,22 @@ function buildAgentRow(agent) {
 
     left.append(titleRow, path);
 
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center gap-2 shrink-0';
+
+    const treeBtn = document.createElement('button');
+    treeBtn.type = 'button';
+    treeBtn.className = 'ctx-action-btn shrink-0';
+    treeBtn.title = 'Fetch file tree & system prompt into a chat';
+    treeBtn.innerHTML = '<i data-lucide="folder-tree"></i><span>Fetch Tree</span>';
+    treeBtn.onclick = () => {
+        const active = getActiveConversation();
+        const needsNewChat = Boolean(active && Array.isArray(active.messages) && active.messages.length > 0);
+        closeAgentModal();
+        requestRepoBootstrap(agent, null, { newChat: needsNewChat })
+            .catch(e => console.error('Failed to fetch file tree', e));
+    };
+
     const disconnect = document.createElement('button');
     disconnect.type = 'button';
     disconnect.className = 'ctx-action-btn ctx-action-danger shrink-0';
@@ -163,7 +190,8 @@ function buildAgentRow(agent) {
     disconnect.innerHTML = '<i data-lucide="unplug"></i><span>Disconnect</span>';
     disconnect.onclick = () => disconnectAgent(agent.id);
 
-    row.append(left, disconnect);
+    actions.append(treeBtn, disconnect);
+    row.append(left, actions);
     return row;
 }
 
@@ -243,6 +271,11 @@ export function handleAgentStateUpdate(data) {
     applyState(Boolean(data.enabled), data.agents);
 }
 
+function focusPromptInput() {
+    const input = el('prompt-input');
+    if (input) input.focus();
+}
+
 function handleCompletedSelectTask(task) {
     if (!task || task.type !== 'select' || task.status !== 'completed') return;
     if (state.handledSelectTasks.has(task.id)) return;
@@ -256,11 +289,24 @@ function handleCompletedSelectTask(task) {
     }
 }
 
+function handleCompletedBootstrapTask(task) {
+    if (!task || task.type !== 'bootstrap' || task.status !== 'completed') return;
+    if (state.handledBootstrapTasks.has(task.id)) return;
+    state.handledBootstrapTasks.add(task.id);
+
+    const content = typeof task.content === 'string' ? task.content : '';
+    if (!content.trim()) return;
+    const res = stageOrAppendContext(content);
+    if (res.ok) focusPromptInput();
+}
+
 export function handleAgentTaskUpdate(task) {
     if (!task || typeof task !== 'object' || !task.id) return;
     state.tasksById.set(task.id, task);
     if (task.type === 'select' && task.status === 'completed') {
         handleCompletedSelectTask(task);
+    } else if (task.type === 'bootstrap' && task.status === 'completed') {
+        handleCompletedBootstrapTask(task);
     }
     window.dispatchEvent(new CustomEvent(AGENT_TASK_EVENT, { detail: task }));
 }
@@ -448,6 +494,191 @@ export function buildExecutionAgentButton(info, rawBlock, cardKey) {
         cardKey,
         idleIcon: 'send'
     });
+}
+
+function resolveBootstrapAgent() {
+    if (state.agents.length === 0) return null;
+    const match = state.agents.find(a => a.id === state.selectedBootstrapAgentId);
+    if (match) return match;
+    state.selectedBootstrapAgentId = state.agents[0].id;
+    return state.agents[0];
+}
+
+function effectiveBootstrapOptions(agent, override) {
+    const base = override && typeof override === 'object' ? override : state.bootstrapOptions;
+    return {
+        cli: Boolean(base.cli),
+        xml: typeof base.xml === 'boolean' ? base.xml : Boolean(agent && agent.xml_mode),
+        function_map: Boolean(base.function_map),
+        prune: Boolean(base.prune),
+        diff: Boolean(base.diff),
+    };
+}
+
+export async function requestRepoBootstrap(agent, options, cfg) {
+    if (!agent || !agent.id) return;
+    if (cfg && cfg.newChat) createNewChat();
+    const opts = effectiveBootstrapOptions(agent, options);
+    const res = await fetch(`/v1/agents/${encodeURIComponent(agent.id)}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'bootstrap', payload: opts, raw: '', options: opts })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(data.message || `HTTP ${res.status}`);
+    }
+    if (data.task && data.task.id) {
+        state.bootstrapTaskId = data.task.id;
+        state.tasksById.set(data.task.id, data.task);
+        window.dispatchEvent(new CustomEvent(AGENT_TASK_EVENT, { detail: data.task }));
+    }
+}
+
+function buildBootstrapChip(label, title, active, onToggle) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'repo-gen-opt' + (active ? ' repo-gen-opt-active' : '');
+    btn.title = title;
+    btn.textContent = label;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    btn.onclick = () => onToggle(!active);
+    return btn;
+}
+
+function paintBootstrapStatus(statusEl, fetchBtn) {
+    const task = state.bootstrapTaskId ? state.tasksById.get(state.bootstrapTaskId) : null;
+    if (!task) {
+        statusEl.textContent = '';
+        statusEl.className = 'text-xs font-mono text-gb-fgDark hidden';
+        fetchBtn.disabled = false;
+        fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
+        return;
+    }
+    if (task.status === 'pending' || task.status === 'running') {
+        statusEl.textContent = task.status === 'running' ? `Scanning ${task.repo_name}...` : `Waiting for ${task.repo_name}...`;
+        statusEl.className = 'text-xs font-mono text-gb-aquaAccent';
+        fetchBtn.disabled = true;
+        fetchBtn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Fetching...</span>';
+        return;
+    }
+    fetchBtn.disabled = false;
+    fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
+    if (task.status === 'completed') {
+        const count = task.summary && typeof task.summary.files_count === 'number' ? task.summary.files_count : null;
+        statusEl.textContent = count !== null
+            ? `Loaded ${task.repo_name} (${count.toLocaleString()} files) · type your request below`
+            : `Loaded ${task.repo_name} · type your request below`;
+        statusEl.className = 'text-xs font-mono text-gb-greenAccent';
+    } else {
+        statusEl.textContent = task.error || task.message || 'Failed to fetch file tree';
+        statusEl.className = 'text-xs font-mono text-gb-redAccent';
+    }
+}
+
+/**
+ * Compact card shown inside an empty chat when Agentic Mode has at least one
+ * connected repo agent. Fetches the AST map and system prompt into the composer.
+ */
+export function createRepoChatGeneratorElement() {
+    if (!state.enabled || state.agents.length === 0) return null;
+    const selected = resolveBootstrapAgent();
+    if (!selected) return null;
+
+    const card = document.createElement('div');
+    card.className = 'repo-gen-card';
+
+    const head = document.createElement('div');
+    head.className = 'flex items-center gap-2 text-sm font-bold text-gb-fgLightest';
+    head.innerHTML = '<i data-lucide="folder-git-2" class="w-4 h-4 text-gb-greenAccent"></i><span>Start from Repo</span>';
+
+    const desc = document.createElement('p');
+    desc.className = 'text-xs text-gb-fgDark leading-relaxed';
+    desc.textContent = 'Select a connected repository and fetch its AST map + system instructions into the composer.';
+
+    const row = document.createElement('div');
+    row.className = 'flex flex-col sm:flex-row gap-2';
+
+    const select = document.createElement('select');
+    select.className = 'form-input font-mono text-xs flex-1 min-w-0';
+    select.setAttribute('aria-label', 'Select connected repository');
+    state.agents.forEach(agent => {
+        const opt = document.createElement('option');
+        opt.value = agent.id;
+        const branch = agent.branch ? ` (${agent.branch})` : '';
+        opt.textContent = `${agent.repo_name}${branch}`;
+        opt.selected = agent.id === selected.id;
+        select.appendChild(opt);
+    });
+    select.onchange = () => {
+        state.selectedBootstrapAgentId = select.value;
+        renderOpts();
+    };
+
+    const fetchBtn = document.createElement('button');
+    fetchBtn.type = 'button';
+    fetchBtn.className = 'repo-gen-fetch-btn';
+    fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
+
+    row.append(select, fetchBtn);
+
+    const optsRow = document.createElement('div');
+    optsRow.className = 'flex flex-wrap items-center gap-1.5';
+
+    const renderOpts = () => {
+        const current = resolveBootstrapAgent();
+        const eff = effectiveBootstrapOptions(current, null);
+        optsRow.innerHTML = '';
+        const defs = [
+            { key: 'cli', label: 'CLI Mode', title: 'Allow the AI to emit CLI command actions', val: eff.cli },
+            { key: 'xml', label: 'XML', title: 'Request XML payloads instead of JSON', val: eff.xml },
+            { key: 'function_map', label: 'Function Map', title: 'Include AST function/class signatures (slower on large repos)', val: eff.function_map },
+            { key: 'prune', label: 'Prune', title: 'Include context pruning instructions', val: eff.prune },
+            { key: 'diff', label: 'Git/TFS Diff', title: 'Include current uncommitted diff', val: eff.diff },
+        ];
+        defs.forEach(def => {
+            optsRow.appendChild(buildBootstrapChip(def.label, def.title, def.val, (next) => {
+                state.bootstrapOptions[def.key] = next;
+                renderOpts();
+            }));
+        });
+    };
+    renderOpts();
+
+    const statusEl = document.createElement('div');
+    statusEl.className = 'text-xs font-mono text-gb-fgDark hidden';
+
+    const syncStatus = () => {
+        paintBootstrapStatus(statusEl, fetchBtn);
+        refreshIcons(card);
+    };
+
+    fetchBtn.onclick = () => {
+        const current = resolveBootstrapAgent();
+        if (!current) return;
+        fetchBtn.disabled = true;
+        requestRepoBootstrap(current, null, { newChat: false }).catch(err => {
+            console.error('Failed to fetch file tree', err);
+            statusEl.textContent = err.message || 'Failed to fetch file tree';
+            statusEl.className = 'text-xs font-mono text-gb-redAccent';
+            fetchBtn.disabled = false;
+            fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
+            refreshIcons(card);
+        });
+    };
+
+    const onTaskEvent = (ev) => {
+        if (!card.isConnected) {
+            window.removeEventListener(AGENT_TASK_EVENT, onTaskEvent);
+            return;
+        }
+        if (ev.detail && ev.detail.id === state.bootstrapTaskId) syncStatus();
+    };
+    window.addEventListener(AGENT_TASK_EVENT, onTaskEvent);
+
+    card.append(head, desc, row, optsRow, statusEl);
+    syncStatus();
+    return card;
 }
 
 export function initAgentMode() {

@@ -52,6 +52,24 @@ class AgentRegistryTests(unittest.TestCase):
         self.assertEqual(failed[0]['status'], 'error')
         self.assertEqual(reg.list_agents(), [])
 
+    def test_bootstrap_task_lifecycle(self):
+        reg = AgentRegistry()
+        agent, _ = reg.register({'repo_name': 'CombineWebUI', 'root_dir': '/tmp/CombineWebUI'})
+        task = reg.enqueue_task(agent['id'], 'bootstrap', {'xml': False, 'cli': False})
+        self.assertEqual(task['type'], 'bootstrap')
+        self.assertEqual(task['status'], 'pending')
+
+        dispatch, _, _ = asyncio.run(reg.poll_task(agent['id'], timeout=1.0))
+        self.assertEqual(dispatch['type'], 'bootstrap')
+
+        done, _ = reg.complete_task(agent['id'], task['id'], {
+            'status': 'ok',
+            'content': '--- DIRECTORY AST MAP ---\nREPOSITORY: CombineWebUI',
+            'summary': {'files_count': 42}
+        })
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(done['summary']['files_count'], 42)
+
     def test_stale_agents_are_expired(self):
         reg = AgentRegistry(stale_seconds=0.0)
         agent, _ = reg.register({'repo_name': 'Old', 'root_dir': '/tmp/Old'})

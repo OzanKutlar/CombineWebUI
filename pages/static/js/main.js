@@ -71,11 +71,13 @@ function wireEvents() {
         }
     });
 
-    // Show or hide agent routing buttons on payload cards when agents change.
+    // Show or hide agent routing buttons and empty-chat repo generator when agents change.
     window.addEventListener(AGENT_STATE_EVENT, () => {
         if (isConversationProcessing(store.activeConvId)) return;
         const active = getActiveConversation();
-        if (active && Array.isArray(active.messages) && active.messages.some(m => m && (m.executionInfo || m.selectInfo))) {
+        if (!active || !Array.isArray(active.messages)) return;
+        const hasCards = active.messages.some(m => m && (m.executionInfo || m.selectInfo));
+        if (active.messages.length === 0 || hasCards) {
             renderChat(true);
         }
     });

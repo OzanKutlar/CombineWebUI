@@ -16,7 +16,7 @@ AGENT_STALE_SECONDS = 45.0
 POLL_TIMEOUT_DEFAULT = 20.0
 POLL_TIMEOUT_MIN = 1.0
 POLL_TIMEOUT_MAX = 25.0
-VALID_TASK_TYPES = ("select", "apply")
+VALID_TASK_TYPES = ("select", "apply", "bootstrap")
 VALID_RESULT_STATUSES = ("ok", "error", "cancelled")
 
 
