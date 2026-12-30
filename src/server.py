@@ -572,6 +572,14 @@ def _agent_mode_enabled():
     return bool(load_settings().get("agent_mode", False))
 
 
+def _agent_auto_apply_commit():
+    return bool(load_settings().get("agent_auto_apply_commit", False))
+
+
+def _agent_auto_fetch():
+    return bool(load_settings().get("agent_auto_fetch", False))
+
+
 def _agent_token(request: Request):
     header = request.headers.get("x-agent-token", "").strip()
     if header:
@@ -583,16 +591,22 @@ def _agent_token(request: Request):
 
 
 def _broadcast_agent_state():
+    settings = load_settings()
     broadcast_event("agent_state_updated", {
-        "enabled": _agent_mode_enabled(),
+        "enabled": bool(settings.get("agent_mode", False)),
+        "auto_apply_commit": bool(settings.get("agent_auto_apply_commit", False)),
+        "auto_fetch": bool(settings.get("agent_auto_fetch", False)),
         "agents": agent_registry.list_agents()
     })
 
 
 @app.get("/v1/agents")
 async def list_agents():
+    settings = load_settings()
     return JSONResponse({
-        "enabled": _agent_mode_enabled(),
+        "enabled": bool(settings.get("agent_mode", False)),
+        "auto_apply_commit": bool(settings.get("agent_auto_apply_commit", False)),
+        "auto_fetch": bool(settings.get("agent_auto_fetch", False)),
         "agents": agent_registry.list_agents()
     })
 
@@ -600,20 +614,37 @@ async def list_agents():
 @app.put("/v1/agents/config")
 async def put_agents_config(request: Request):
     data = await _json_body(request)
-    if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
-        return _error("Expected an object with boolean 'enabled'", 400)
-    enabled = data["enabled"]
+    if not isinstance(data, dict):
+        return _error("Expected a JSON object", 400)
+    key_map = {
+        "enabled": "agent_mode",
+        "auto_apply_commit": "agent_auto_apply_commit",
+        "auto_fetch": "agent_auto_fetch",
+    }
+    updates = {}
+    for req_key, cfg_key in key_map.items():
+        if req_key in data:
+            if not isinstance(data.get(req_key), bool):
+                return _error(f"Expected boolean '{req_key}'", 400)
+            updates[cfg_key] = data[req_key]
+    if not updates:
+        return _error("Expected at least one boolean setting ('enabled', 'auto_apply_commit', 'auto_fetch')", 400)
     settings = load_settings()
-    settings["agent_mode"] = enabled
+    settings.update(updates)
     if not save_settings(settings):
-        return _error("Failed to save agent_mode setting", 500)
+        return _error("Failed to save agent settings", 500)
     failed_tasks = []
-    if not enabled:
+    if updates.get("agent_mode") is False:
         _, failed_tasks = agent_registry.clear_all("Agentic Mode was disabled on CombineWebUI.")
     _broadcast_agent_state()
     for task in failed_tasks:
         broadcast_event("agent_task_updated", task)
-    return _ok(enabled=enabled, agents=agent_registry.list_agents())
+    return _ok(
+        enabled=bool(settings.get("agent_mode", False)),
+        auto_apply_commit=bool(settings.get("agent_auto_apply_commit", False)),
+        auto_fetch=bool(settings.get("agent_auto_fetch", False)),
+        agents=agent_registry.list_agents()
+    )
 
 
 @app.get("/v1/agents/tasks/{task_id}")
@@ -669,7 +700,8 @@ async def agent_heartbeat(agent_id: str, request: Request):
     except Exception:
         data = {}
     status = data.get("status") if isinstance(data, dict) else None
-    agent, changed = agent_registry.heartbeat(agent_id, status=status)
+    repo_state = data if isinstance(data, dict) else None
+    agent, changed = agent_registry.heartbeat(agent_id, status=status, repo_state=repo_state)
     if changed:
         _broadcast_agent_state()
     return _ok(agent=agent)
@@ -702,13 +734,17 @@ async def enqueue_agent_task(agent_id: str, request: Request):
     if not isinstance(data, dict):
         return _error("Task payload must be an object", 400)
     task_type = str(data.get("type") or "").strip().lower()
+    raw_options = data.get("options")
+    options = dict(raw_options) if isinstance(raw_options, dict) else {}
+    if task_type == "apply" and "auto_apply_commit" not in options:
+        options["auto_apply_commit"] = _agent_auto_apply_commit()
     try:
         task = agent_registry.enqueue_task(
             agent_id,
             task_type,
             payload=data.get("payload"),
             raw=data.get("raw", ""),
-            options=data.get("options")
+            options=options
         )
     except KeyError:
         return _error("Target agent is not connected.", 404)

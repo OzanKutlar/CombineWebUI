@@ -1,7 +1,7 @@
 import { store, getActiveConversation, isSubChat, touchConversation, sanitizeGenerationPrefs } from './storage.js';
 import { countTokens, applyActiveTokenLimit, updateTokenCount, learnModelTokenLimitFromError } from './tokens.js';
 import { createMessageElement, formatMarkdown } from './message.js';
-import { createRepoChatGeneratorElement, applyPendingSubChatContext, retrySubChatFetch, getSubChatStatus } from './agentMode.js';
+import { createRepoChatGeneratorElement, applyPendingSubChatContext, retrySubChatFetch, getSubChatStatus, maybeAutoFetchSelect } from './agentMode.js';
 import { saveHistory, renderSidebar, switchToConversation } from './sidebar.js';
 import { handlePrunePayload } from './prune.js';
 import { handleExecutionPayload } from './execution.js';
@@ -667,6 +667,13 @@ function finishRun(conv, index, vid, wasAborted) {
     const onScreen = isActiveConv && Boolean(target) && target === conv.messages[index];
 
     if (stillExists) {
+        if (!wasAborted && target && !target.isError && target === conv.messages[index]) {
+            try {
+                maybeAutoFetchSelect(conv, target, index);
+            } catch (autoErr) {
+                console.warn('Auto-fetch SELECT failed', autoErr);
+            }
+        }
         touchConversation(conv.id);
         saveHistory(conv);
         if (isActiveConv) {

@@ -172,7 +172,10 @@ _SETTINGS_FACTORIES = (
     ("model_credits", _default_model_credits),
     ("non_stream_timeout", lambda: DEFAULT_NON_STREAM_TIMEOUT),
     # Closed by default: combineCopy --agent cannot register until enabled.
-    ("agent_mode", lambda: False)
+    ("agent_mode", lambda: False),
+    # Safe defaults: require explicit opt-in from the Agentic Mode modal.
+    ("agent_auto_apply_commit", lambda: False),
+    ("agent_auto_fetch", lambda: False)
 )
 
 

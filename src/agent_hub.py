@@ -12,12 +12,16 @@ import time
 MAX_AGENTS = 32
 MAX_TASKS = 100
 MAX_QUEUE_PER_AGENT = 32
+MAX_BRANCHES = 100
+MAX_WORKTREES = 100
+MAX_MULTI_WORK_TASKS = 100
 AGENT_STALE_SECONDS = 45.0
 POLL_TIMEOUT_DEFAULT = 20.0
 POLL_TIMEOUT_MIN = 1.0
 POLL_TIMEOUT_MAX = 25.0
-VALID_TASK_TYPES = ("select", "apply", "bootstrap", "task_prompt")
+VALID_TASK_TYPES = ("select", "apply", "bootstrap", "task_prompt", "branch_work")
 VALID_RESULT_STATUSES = ("ok", "error", "cancelled")
+VALID_MW_STATUSES = ("pending", "active", "done", "conflict", "merged")
 
 
 def clamp_poll_timeout(raw):
@@ -42,15 +46,81 @@ def _normalize_root(root_dir):
     return os.path.normcase(raw.rstrip("/\\").replace("\\", "/"))
 
 
+def _clean_branches(raw, fallback=""):
+    seen = set()
+    branches = []
+    if isinstance(raw, list):
+        for item in raw[:MAX_BRANCHES]:
+            name = _clean_str(item, 160)
+            if name and name not in seen:
+                seen.add(name)
+                branches.append(name)
+    clean_fallback = _clean_str(fallback, 160)
+    if clean_fallback and clean_fallback not in seen:
+        branches.insert(0, clean_fallback)
+    return branches[:MAX_BRANCHES]
+
+
+def _clean_worktrees(raw):
+    if not isinstance(raw, list):
+        return []
+    cleaned = []
+    seen = set()
+    for entry in raw[:MAX_WORKTREES]:
+        if not isinstance(entry, dict):
+            continue
+        path = _clean_str(entry.get("path"), 1000)
+        key = _normalize_root(path)
+        if not path or key in seen:
+            continue
+        seen.add(key)
+        cleaned.append({
+            "path": path,
+            "branch": _clean_str(entry.get("branch"), 160),
+            "commit": _clean_str(entry.get("commit"), 64),
+        })
+    return cleaned
+
+
+def _clean_multi_work_tasks(raw):
+    if not isinstance(raw, list):
+        return []
+    cleaned = []
+    for entry in raw[:MAX_MULTI_WORK_TASKS]:
+        if not isinstance(entry, dict):
+            continue
+        branch = _clean_str(entry.get("branch"), 160)
+        if not branch:
+            continue
+        status = _clean_str(entry.get("status"), 24).lower()
+        if status not in VALID_MW_STATUSES:
+            status = "pending"
+        cleaned.append({
+            "task_name": _clean_str(entry.get("task_name"), 200) or branch,
+            "branch": branch,
+            "worktree_path": _clean_str(entry.get("worktree_path"), 1000),
+            "status": status,
+            "commit_hash": _clean_str(entry.get("commit_hash"), 64),
+            "merge_commit": _clean_str(entry.get("merge_commit"), 64),
+        })
+    return cleaned
+
+
 def _public_agent(agent):
     """Returns a browser-safe snapshot with the bearer token stripped."""
     return {
         "id": agent["id"],
         "repo_name": agent["repo_name"],
         "root_dir": agent["root_dir"],
+        "repo_root": agent["repo_root"],
         "branch": agent["branch"],
         "commit": agent["commit"],
         "remote": agent["remote"],
+        "multi_work": bool(agent["multi_work"]),
+        "branches": list(agent["branches"]),
+        "worktrees": [dict(wt) for wt in agent["worktrees"]],
+        "base_branch": agent["base_branch"],
+        "multi_work_tasks": [dict(item) for item in agent["multi_work_tasks"]],
         "apply_ui": agent["apply_ui"],
         "xml_mode": bool(agent["xml_mode"]),
         "hostname": agent["hostname"],
@@ -128,13 +198,26 @@ class AgentRegistry:
                 self._fail_pending_tasks_for_agent(aid, "Agent disconnected (heartbeat timed out).")
         return stale_ids
 
-    def _remove_matching_registration(self, repo_name, root_dir):
+    def _remove_matching_registration(self, repo_name, root_dir, multi_work=False, hostname="", pid=None):
         repo_key = repo_name.lower()
         root_key = _normalize_root(root_dir)
-        matches = [
-            aid for aid, ag in self._agents.items()
-            if ag["repo_name"].lower() == repo_key and _normalize_root(ag["root_dir"]) == root_key
-        ]
+        host_key = (hostname or "").strip().lower()
+        matches = []
+        for aid, ag in self._agents.items():
+            same_repo = ag["repo_name"].lower() == repo_key
+            same_root = _normalize_root(ag["root_dir"]) == root_key
+            if not (same_repo and same_root):
+                continue
+            if multi_work or ag.get("multi_work"):
+                same_proc = (
+                    pid is not None
+                    and ag.get("pid") == pid
+                    and (ag.get("hostname") or "").strip().lower() == host_key
+                )
+                if same_proc:
+                    matches.append(aid)
+            else:
+                matches.append(aid)
         for aid in matches:
             self.unregister(aid, reason="Replaced by a newer registration from the same repository.")
 
@@ -150,7 +233,12 @@ class AgentRegistry:
         if not root_dir:
             raise ValueError("Missing 'root_dir' in agent registration.")
 
-        self._remove_matching_registration(repo_name, root_dir)
+        multi_work = bool(payload.get("multi_work", False))
+        hostname = _clean_str(payload.get("hostname"), 120)
+        raw_pid = payload.get("pid")
+        pid = int(raw_pid) if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
+
+        self._remove_matching_registration(repo_name, root_dir, multi_work=multi_work, hostname=hostname, pid=pid)
         if len(self._agents) >= MAX_AGENTS:
             raise OverflowError(f"Maximum number of connected agents ({MAX_AGENTS}) reached.")
 
@@ -161,20 +249,27 @@ class AgentRegistry:
         if apply_ui not in ("tui", "cli"):
             apply_ui = "tui"
 
-        raw_pid = payload.get("pid")
-        pid = int(raw_pid) if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
+        branch = _clean_str(payload.get("branch"), 160)
+        repo_root = _clean_str(payload.get("repo_root"), 1000) or root_dir
+        base_branch = _clean_str(payload.get("base_branch"), 160) or branch
 
         agent = {
             "id": agent_id,
             "token": token,
             "repo_name": repo_name,
             "root_dir": root_dir,
-            "branch": _clean_str(payload.get("branch"), 120),
+            "repo_root": repo_root,
+            "branch": branch,
             "commit": _clean_str(payload.get("commit"), 64),
             "remote": _clean_str(payload.get("remote"), 300),
+            "multi_work": multi_work,
+            "branches": _clean_branches(payload.get("branches"), fallback=branch),
+            "worktrees": _clean_worktrees(payload.get("worktrees")),
+            "base_branch": base_branch,
+            "multi_work_tasks": _clean_multi_work_tasks(payload.get("multi_work_tasks")),
             "apply_ui": apply_ui,
             "xml_mode": bool(payload.get("xml_mode", False)),
-            "hostname": _clean_str(payload.get("hostname"), 120),
+            "hostname": hostname,
             "pid": pid,
             "status": "idle",
             "active_task_id": None,
@@ -217,7 +312,7 @@ class AgentRegistry:
         agents.sort(key=lambda a: (a["repo_name"].lower(), a["connected_at"]))
         return agents
 
-    def heartbeat(self, agent_id, status=None):
+    def heartbeat(self, agent_id, status=None, repo_state=None):
         agent = self._agents.get(agent_id)
         if agent is None:
             return None, False
@@ -228,6 +323,33 @@ class AgentRegistry:
             if status == "idle":
                 agent["active_task_id"] = None
             changed = True
+        if isinstance(repo_state, dict):
+            for key, max_len in (("branch", 160), ("commit", 64), ("remote", 300), ("base_branch", 160), ("repo_root", 1000)):
+                if key in repo_state:
+                    val = _clean_str(repo_state.get(key), max_len)
+                    if agent.get(key) != val:
+                        agent[key] = val
+                        changed = True
+            if "multi_work" in repo_state:
+                mw = bool(repo_state.get("multi_work"))
+                if agent.get("multi_work") != mw:
+                    agent["multi_work"] = mw
+                    changed = True
+            if "branches" in repo_state:
+                branches = _clean_branches(repo_state.get("branches"), fallback=agent.get("branch", ""))
+                if agent.get("branches") != branches:
+                    agent["branches"] = branches
+                    changed = True
+            if "worktrees" in repo_state:
+                worktrees = _clean_worktrees(repo_state.get("worktrees"))
+                if agent.get("worktrees") != worktrees:
+                    agent["worktrees"] = worktrees
+                    changed = True
+            if "multi_work_tasks" in repo_state:
+                tasks = _clean_multi_work_tasks(repo_state.get("multi_work_tasks"))
+                if agent.get("multi_work_tasks") != tasks:
+                    agent["multi_work_tasks"] = tasks
+                    changed = True
         return _public_agent(agent), changed
 
     def enqueue_task(self, agent_id, task_type, payload, raw="", options=None):

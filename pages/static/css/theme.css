@@ -3173,13 +3173,92 @@ body {
     top: calc(100% + 6px);
     right: 0;
     z-index: 40;
-    min-width: 200px;
-    max-width: 280px;
+    min-width: 220px;
+    max-width: 320px;
     padding: 4px;
     border-radius: 8px;
     border: 1px solid rgb(var(--gb-bg-light-3));
     background: rgb(var(--gb-bg));
     box-shadow: var(--gb-shadow-lg);
+}
+
+.agent-repo-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg) / 0.55);
+}
+
+.agent-repo-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+}
+
+.agent-badge-mw {
+    background: rgb(var(--gb-purple-accent) / 0.16);
+    color: rgb(var(--gb-purple-accent));
+    border-color: rgb(var(--gb-purple-accent) / 0.45);
+}
+
+.agent-branch-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.agent-branch-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg));
+    color: rgb(var(--gb-fg-light));
+    font-size: 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.agent-branch-pill-active {
+    border-color: rgb(var(--gb-green-accent) / 0.55);
+    background: rgb(var(--gb-green-accent) / 0.12);
+    color: rgb(var(--gb-green-accent));
+}
+
+.agent-branch-pill-btn {
+    border: none;
+    background: transparent;
+    color: rgb(var(--gb-aqua-accent));
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0 2px;
+}
+
+.agent-branch-pill-btn:hover {
+    text-decoration: underline;
+}
+
+.agent-branch-pill-merge {
+    color: rgb(var(--gb-purple-accent));
+}
+
+.agent-branch-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px dashed rgb(var(--gb-bg-light-3));
+    background: rgb(var(--gb-bg));
 }
 
 .repo-gen-card {

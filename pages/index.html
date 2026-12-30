@@ -422,10 +422,24 @@
                     </label>
                     <label class="flex items-center justify-between gap-3 pt-3 border-t border-gb-bgLight2 cursor-pointer select-none">
                         <div class="flex flex-col gap-0.5 min-w-0">
+                            <span class="text-sm font-bold text-gb-fgLightest">Auto-fetch SELECT results</span>
+                            <span class="text-xs text-gb-fgDark">Automatically send incoming SELECT payloads to an unambiguous matching agent when a reply finishes.</span>
+                        </div>
+                        <input type="checkbox" id="agent-autofetch-toggle" class="w-4 h-4 rounded border-gb-bgLight2 bg-gb-bg text-gb-aquaAccent focus:ring-gb-aquaAccent cursor-pointer shrink-0">
+                    </label>
+                    <label class="flex items-center justify-between gap-3 pt-3 border-t border-gb-bgLight2 cursor-pointer select-none">
+                        <div class="flex flex-col gap-0.5 min-w-0">
                             <span class="text-sm font-bold text-gb-fgLightest">Auto-send fetched SELECT results</span>
                             <span class="text-xs text-gb-fgDark">Automatically send the prompt after an agent returns requested files. When off, files are staged in the composer.</span>
                         </div>
                         <input type="checkbox" id="agent-autosend-toggle" class="w-4 h-4 rounded border-gb-bgLight2 bg-gb-bg text-gb-blueAccent focus:ring-gb-blueAccent cursor-pointer shrink-0">
+                    </label>
+                    <label class="flex items-center justify-between gap-3 pt-3 border-t border-gb-bgLight2 cursor-pointer select-none">
+                        <div class="flex flex-col gap-0.5 min-w-0">
+                            <span class="text-sm font-bold text-gb-fgLightest">Automatically Apply and Commit</span>
+                            <span class="text-xs text-gb-fgDark">Apply and commit EXECUTION payloads automatically only when combineCopy reports zero errors, zero warnings, and no shell commands.</span>
+                        </div>
+                        <input type="checkbox" id="agent-auto-apply-commit-toggle" class="w-4 h-4 rounded border-gb-bgLight2 bg-gb-bg text-gb-yellowAccent focus:ring-gb-yellowAccent cursor-pointer shrink-0">
                     </label>
                 </div>
                 <div class="flex flex-col gap-2">
@@ -437,7 +451,7 @@
                 </div>
             </div>
             <div class="p-4 border-t border-gb-bgLight2 bg-gb-bgDarkest rounded-b-xl flex justify-between items-center gap-3 shrink-0">
-                <code class="text-[11px] font-mono text-gb-fgDark truncate">combineCopy --agent</code>
+                <code class="text-[11px] font-mono text-gb-fgDark truncate">combineCopy --agent --multi-work</code>
                 <button id="agent-modal-done-btn" type="button" class="px-4 py-1.5 rounded bg-gb-bgLight1 hover:bg-gb-bgLight2 text-gb-fgLight text-xs font-semibold transition-colors">Done</button>
             </div>
         </div>

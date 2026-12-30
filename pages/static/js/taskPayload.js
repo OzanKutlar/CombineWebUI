@@ -60,14 +60,22 @@ function normalizeSingleTask(raw, position) {
 export function normalizeTaskPayload(data) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
     if (!Array.isArray(data.tasks)) return null;
+    const rawPhase = cleanString(data.phase).toUpperCase();
+    const phase = rawPhase === 'MULTI_WORK' ? 'MULTI_WORK' : 'TASK';
     const tasks = [];
     for (let i = 0; i < data.tasks.length && tasks.length < MAX_TASKS; i++) {
-        const clean = normalizeSingleTask(data.tasks[i], tasks.length);
-        if (clean) tasks.push(clean);
+        const rawTask = data.tasks[i];
+        const clean = normalizeSingleTask(rawTask, tasks.length);
+        if (clean) {
+            const branch = rawTask && typeof rawTask === 'object' ? cleanString(rawTask.branch) : '';
+            if (branch) clean.branch = branch;
+            tasks.push(clean);
+        }
     }
     if (tasks.length === 0) return null;
     return {
-        mega_task_name: cleanString(data.mega_task_name) || 'Unnamed Task',
+        phase,
+        mega_task_name: cleanString(data.mega_task_name) || (phase === 'MULTI_WORK' ? 'Multi Work Session' : 'Unnamed Task'),
         repository: cleanString(data.repository),
         tasks
     };
@@ -75,7 +83,8 @@ export function normalizeTaskPayload(data) {
 
 function isTaskJson(data) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-    if (data.phase !== TASK_MARKER) return false;
+    const phase = typeof data.phase === 'string' ? data.phase.trim().toUpperCase() : '';
+    if (phase !== TASK_MARKER && phase !== 'MULTI_WORK') return false;
     return Array.isArray(data.tasks);
 }
 
@@ -157,17 +166,20 @@ function stripXmlSections(raw, tags) {
 }
 
 function parseTaskXml(raw) {
-    if (xmlField(raw, 'phase').toUpperCase() !== TASK_MARKER) return null;
+    const phase = xmlField(raw, 'phase').toUpperCase();
+    if (phase !== TASK_MARKER && phase !== 'MULTI_WORK') return null;
     const header = stripXmlSections(raw, ['tasks']);
     const taskBlocks = tagValues(raw, 'task');
     if (taskBlocks.length === 0) return null;
     const tasks = taskBlocks.map(body => ({
         task_name: xmlField(body, 'task_name'),
+        branch: xmlField(body, 'branch'),
         sub_prompt: xmlField(body, 'sub_prompt'),
         files: parseXmlTaskFiles(body),
         functions: parseXmlTaskFunctions(body)
     }));
     return normalizeTaskPayload({
+        phase,
         mega_task_name: xmlField(header, 'mega_task_name'),
         repository: xmlField(header, 'repository'),
         tasks

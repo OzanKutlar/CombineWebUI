@@ -1,7 +1,7 @@
 /**
- * Client controller for Agentic Mode: manages the server-side enable switch,
- * connected combineCopy --agent instances, inline SELECT/EXECUTION routing
- * buttons, and task result ingestion back into the composer.
+ * Client controller for Agentic Mode: manages server-side agent settings,
+ * concurrent combineCopy --agent (--multi-work) instances, branch worktree
+ * orchestration, auto-fetch/auto-send SELECT handling, and safe auto apply.
  */
 import { AGENT_STATE_EVENT, AGENT_TASK_EVENT, STORAGE_KEY_AGENT_AUTOSEND } from './config.js';
 import { stageOrAppendContext } from './composerView.js';
@@ -13,18 +13,26 @@ import { createNewChat, createSubChat, switchToConversation } from './sidebar.js
 
 const state = {
     enabled: false,
+    autoApplyCommit: false,
+    autoFetch: false,
     agents: [],
     autoSendSelect: loadAutoSendPref(),
     tasksById: new Map(),
     taskIdByCardKey: new Map(),
     cardTypeByTaskId: new Map(),
+    convIdByTaskId: new Map(),
     handledSelectTasks: new Set(),
+    autoFetchedSelectKeys: new Set(),
     handledBootstrapTasks: new Set(),
+    handledBranchWorkTasks: new Set(),
     handledTaskPromptTasks: new Set(),
     subChatIdByTaskId: new Map(),
     taskIdBySubChatId: new Map(),
     bootstrapTaskId: null,
     selectedBootstrapAgentId: '',
+    selectedBootstrapBranch: '',
+    bootstrapNewBranchMode: false,
+    bootstrapNewBranchName: '',
     bootstrapOptions: {
         cli: false,
         xml: null,
@@ -32,6 +40,7 @@ const state = {
         prune: false,
         diff: false,
         divide: false,
+        multi_work: false,
     },
 };
 
@@ -72,6 +81,40 @@ function closePicker() {
         activePickerCleanup();
         activePickerCleanup = null;
     }
+}
+
+function activeBranchBinding() {
+    const conv = getActiveConversation();
+    return conv && conv.agentBranch && typeof conv.agentBranch === 'object' ? conv.agentBranch : null;
+}
+
+function bindConversationBranch(conv, agent, branch, baseBranch, taskName, worktreePath) {
+    if (!conv || !agent) return;
+    conv.agentBranch = {
+        agentId: agent.id,
+        repoName: agent.repo_name || '',
+        branch: branch || agent.branch || '',
+        baseBranch: baseBranch || agent.base_branch || agent.branch || '',
+        taskName: taskName || '',
+        worktreePath: worktreePath || '',
+    };
+    saveConversationToBackend(conv);
+}
+
+function agentSupportsBranch(agent, branch) {
+    if (!agent || !branch) return false;
+    if (agent.branch === branch) return true;
+    if (Array.isArray(agent.branches) && agent.branches.includes(branch)) return true;
+    if (Array.isArray(agent.worktrees) && agent.worktrees.some(wt => wt && wt.branch === branch)) return true;
+    return false;
+}
+
+function formatAgentShortLabel(agent) {
+    const branch = agent.branch ? ` · ${agent.branch}` : '';
+    const ui = agent.apply_ui || 'tui';
+    const mw = agent.multi_work ? ' · mw' : '';
+    const shortId = agent.id ? ` [${agent.id.slice(-4)}]` : '';
+    return `${agent.repo_name}${branch} (${ui}${mw})${shortId}`;
 }
 
 export function isAgentModeEnabled() {
@@ -132,9 +175,142 @@ function renderHeaderIndicator() {
     }
 }
 
+function taskStatusByBranch(agent) {
+    const map = new Map();
+    (agent.multi_work_tasks || []).forEach(it => {
+        if (it && it.branch) map.set(it.branch, it);
+    });
+    return map;
+}
+
+function buildBranchList(agent, statusHost) {
+    const branches = Array.isArray(agent.branches) ? agent.branches : [];
+    if (branches.length === 0) return null;
+    const taskMap = taskStatusByBranch(agent);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'agent-branch-list';
+
+    branches.forEach(branchName => {
+        const pill = document.createElement('span');
+        const isActive = branchName === agent.branch;
+        pill.className = 'agent-branch-pill' + (isActive ? ' agent-branch-pill-active' : '');
+
+        const label = document.createElement('span');
+        label.textContent = branchName;
+        pill.appendChild(label);
+
+        const taskInfo = taskMap.get(branchName);
+        if (taskInfo && taskInfo.status && taskInfo.status !== 'pending') {
+            const st = document.createElement('span');
+            st.className = 'text-[10px] opacity-75';
+            st.textContent = `[${taskInfo.status}]`;
+            pill.appendChild(st);
+        }
+
+        if (agent.multi_work) {
+            const openBtn = document.createElement('button');
+            openBtn.type = 'button';
+            openBtn.className = 'agent-branch-pill-btn';
+            openBtn.textContent = 'Open';
+            openBtn.title = `Open branched work chat on ${branchName}`;
+            openBtn.onclick = () => {
+                const active = getActiveConversation();
+                const needsNewChat = Boolean(active && Array.isArray(active.messages) && active.messages.length > 0);
+                closeAgentModal();
+                requestOpenBranchWork(agent, { branch: branchName, base_branch: agent.base_branch || agent.branch, bootstrap: true }, { newChat: needsNewChat })
+                    .catch(err => console.error('Failed to open branch work', err));
+            };
+            pill.appendChild(openBtn);
+
+            if (taskInfo && taskInfo.status === 'done' && branchName !== agent.base_branch) {
+                const mergeBtn = document.createElement('button');
+                mergeBtn.type = 'button';
+                mergeBtn.className = 'agent-branch-pill-btn agent-branch-pill-merge';
+                mergeBtn.textContent = 'Merge';
+                mergeBtn.title = `Merge ${branchName} into ${agent.base_branch || 'base branch'}`;
+                mergeBtn.onclick = () => {
+                    statusHost.textContent = `Merging ${branchName}...`;
+                    statusHost.className = 'text-[11px] font-mono text-gb-aquaAccent mt-1';
+                    dispatchBranchWorkAction(agent, { action: 'merge', branch: branchName, base_branch: agent.base_branch || agent.branch })
+                        .catch(err => {
+                            statusHost.textContent = err.message || 'Merge failed';
+                            statusHost.className = 'text-[11px] font-mono text-gb-redAccent mt-1';
+                        });
+                };
+                pill.appendChild(mergeBtn);
+            }
+        }
+        wrap.appendChild(pill);
+    });
+    return wrap;
+}
+
+function buildNewBranchForm(agent, statusHost) {
+    const form = document.createElement('div');
+    form.className = 'agent-branch-form hidden';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'form-input text-xs font-mono';
+    nameInput.placeholder = 'Work item name (e.g. Add auth tests)';
+
+    const branchInput = document.createElement('input');
+    branchInput.type = 'text';
+    branchInput.className = 'form-input text-xs font-mono';
+    branchInput.placeholder = 'Branch name or slug (optional, e.g. feat/auth-tests)';
+
+    const promptInput = document.createElement('input');
+    promptInput.type = 'text';
+    promptInput.className = 'form-input text-xs font-mono';
+    promptInput.placeholder = 'Short prompt note (optional)';
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center justify-end gap-2';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'ctx-action-btn';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.onclick = () => form.classList.add('hidden');
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'repo-gen-fetch-btn text-xs py-1 px-3';
+    submitBtn.innerHTML = '<i data-lucide="git-branch-plus" class="w-3.5 h-3.5"></i><span>Open Worktree & Chat</span>';
+    submitBtn.onclick = () => {
+        const taskName = nameInput.value.trim();
+        const branch = branchInput.value.trim();
+        if (!taskName && !branch) {
+            statusHost.textContent = 'Enter a work item name or branch name.';
+            statusHost.className = 'text-[11px] font-mono text-gb-redAccent mt-1';
+            return;
+        }
+        const active = getActiveConversation();
+        const needsNewChat = Boolean(active && Array.isArray(active.messages) && active.messages.length > 0);
+        closeAgentModal();
+        requestOpenBranchWork(agent, {
+            task_name: taskName,
+            branch,
+            sub_prompt: promptInput.value.trim(),
+            base_branch: agent.base_branch || agent.branch,
+            bootstrap: true,
+        }, { newChat: needsNewChat }).catch(err => {
+            console.error('Failed to open branched work', err);
+        });
+    };
+
+    actions.append(cancelBtn, submitBtn);
+    form.append(nameInput, branchInput, promptInput, actions);
+    return form;
+}
+
 function buildAgentRow(agent) {
-    const row = document.createElement('div');
-    row.className = 'agent-modal-card';
+    const card = document.createElement('div');
+    card.className = 'agent-modal-card flex-col items-stretch';
+
+    const top = document.createElement('div');
+    top.className = 'flex items-center justify-between gap-3 flex-wrap';
 
     const left = document.createElement('div');
     left.className = 'flex flex-col gap-1 min-w-0 flex-1';
@@ -146,6 +322,13 @@ function buildAgentRow(agent) {
     name.className = 'text-sm font-bold text-gb-fgLightest truncate';
     name.textContent = agent.repo_name || 'workspace';
     titleRow.appendChild(name);
+
+    if (agent.multi_work) {
+        const mwBadge = document.createElement('span');
+        mwBadge.className = 'prune-badge agent-badge-mw uppercase';
+        mwBadge.textContent = 'multi-work';
+        titleRow.appendChild(mwBadge);
+    }
 
     const modeBadge = document.createElement('span');
     modeBadge.className = 'prune-badge prune-badge-ext uppercase';
@@ -165,6 +348,14 @@ function buildAgentRow(agent) {
         titleRow.appendChild(branch);
     }
 
+    if (agent.id) {
+        const idTag = document.createElement('span');
+        idTag.className = 'text-[10px] font-mono text-gb-bgLight3';
+        idTag.textContent = agent.id.slice(-4);
+        idTag.title = `Agent ID: ${agent.id}`;
+        titleRow.appendChild(idTag);
+    }
+
     const path = document.createElement('span');
     path.className = 'text-[11px] font-mono text-gb-fgDark truncate';
     path.textContent = agent.root_dir || '';
@@ -173,7 +364,41 @@ function buildAgentRow(agent) {
     left.append(titleRow, path);
 
     const actions = document.createElement('div');
-    actions.className = 'flex items-center gap-2 shrink-0';
+    actions.className = 'flex items-center gap-2 shrink-0 flex-wrap';
+
+    const statusHost = document.createElement('div');
+    statusHost.className = 'hidden';
+
+    let newBranchForm = null;
+    if (agent.multi_work) {
+        newBranchForm = buildNewBranchForm(agent, statusHost);
+        const newBrBtn = document.createElement('button');
+        newBrBtn.type = 'button';
+        newBrBtn.className = 'ctx-action-btn shrink-0';
+        newBrBtn.title = 'Create or open an isolated git worktree branch on this repo';
+        newBrBtn.innerHTML = '<i data-lucide="git-branch-plus"></i><span>+ Branch Work</span>';
+        newBrBtn.onclick = () => {
+            newBranchForm.classList.toggle('hidden');
+            refreshIcons(newBranchForm);
+        };
+        actions.appendChild(newBrBtn);
+
+        if (agent.base_branch && agent.branch && agent.branch !== agent.base_branch) {
+            const baseBtn = document.createElement('button');
+            baseBtn.type = 'button';
+            baseBtn.className = 'ctx-action-btn shrink-0';
+            baseBtn.title = `Switch to base branch ${agent.base_branch}`;
+            baseBtn.innerHTML = '<i data-lucide="undo-2"></i><span>Base</span>';
+            baseBtn.onclick = () => {
+                dispatchBranchWorkAction(agent, { action: 'base', base_branch: agent.base_branch })
+                    .catch(err => {
+                        statusHost.textContent = err.message || 'Could not switch to base branch';
+                        statusHost.className = 'text-[11px] font-mono text-gb-redAccent mt-1';
+                    });
+            };
+            actions.appendChild(baseBtn);
+        }
+    }
 
     const treeBtn = document.createElement('button');
     treeBtn.type = 'button';
@@ -196,19 +421,41 @@ function buildAgentRow(agent) {
     disconnect.onclick = () => disconnectAgent(agent.id);
 
     actions.append(treeBtn, disconnect);
-    row.append(left, actions);
-    return row;
+    top.append(left, actions);
+    card.appendChild(top);
+
+    const branchList = buildBranchList(agent, statusHost);
+    if (branchList) card.appendChild(branchList);
+    if (newBranchForm) card.appendChild(newBranchForm);
+    card.appendChild(statusHost);
+    return card;
+}
+
+function groupAgentsByRepo(agents) {
+    const groups = new Map();
+    agents.forEach(agent => {
+        const key = (agent.repo_root || agent.repo_name || 'workspace').toLowerCase();
+        if (!groups.has(key)) {
+            groups.set(key, { repoName: agent.repo_name || 'workspace', agents: [] });
+        }
+        groups.get(key).agents.push(agent);
+    });
+    return Array.from(groups.values());
 }
 
 function renderAgentModal() {
     const toggle = el('agent-mode-toggle');
+    const autoFetch = el('agent-autofetch-toggle');
     const autoSend = el('agent-autosend-toggle');
+    const autoApply = el('agent-auto-apply-commit-toggle');
     const subtitle = el('agent-modal-subtitle');
     const countEl = el('agent-modal-count');
     const list = el('agent-list');
 
     if (toggle) toggle.checked = state.enabled;
+    if (autoFetch) autoFetch.checked = state.autoFetch;
     if (autoSend) autoSend.checked = state.autoSendSelect;
+    if (autoApply) autoApply.checked = state.autoApplyCommit;
     if (subtitle) {
         subtitle.textContent = state.enabled
             ? 'Open · accepting combineCopy --agent connections'
@@ -223,22 +470,50 @@ function renderAgentModal() {
         const empty = document.createElement('div');
         empty.className = 'p-4 rounded-lg border border-dashed border-gb-bgLight2 text-xs text-gb-fgDark text-center leading-relaxed';
         empty.textContent = state.enabled
-            ? 'No agents connected yet. Run combineCopy --agent inside a repository to register it here.'
+            ? 'No agents connected yet. Run combineCopy --agent (or --agent --multi-work for concurrent branches) inside a repository.'
             : 'Agentic Mode is closed. Enable the toggle above, then run combineCopy --agent inside a repository.';
         list.appendChild(empty);
         return;
     }
-    state.agents.forEach(agent => list.appendChild(buildAgentRow(agent)));
+    const groups = groupAgentsByRepo(state.agents);
+    groups.forEach(group => {
+        if (group.agents.length === 1) {
+            list.appendChild(buildAgentRow(group.agents[0]));
+            return;
+        }
+        const groupBox = document.createElement('div');
+        groupBox.className = 'agent-repo-group';
+        const head = document.createElement('div');
+        head.className = 'agent-repo-group-head';
+        const title = document.createElement('span');
+        title.className = 'text-xs font-bold uppercase tracking-wider text-gb-fgLight';
+        title.textContent = group.repoName;
+        const gCount = document.createElement('span');
+        gCount.className = 'text-[11px] font-mono text-gb-fgDark';
+        gCount.textContent = `${group.agents.length} concurrent agents`;
+        head.append(title, gCount);
+        groupBox.appendChild(head);
+        group.agents.forEach(agent => groupBox.appendChild(buildAgentRow(agent)));
+        list.appendChild(groupBox);
+    });
     refreshIcons(list);
 }
 
-function applyState(nextEnabled, nextAgents) {
-    state.enabled = Boolean(nextEnabled);
-    state.agents = Array.isArray(nextAgents) ? nextAgents : [];
+function applyState(data) {
+    if (!data || typeof data !== 'object') return;
+    if ('enabled' in data) state.enabled = Boolean(data.enabled);
+    if ('auto_apply_commit' in data) state.autoApplyCommit = Boolean(data.auto_apply_commit);
+    if ('auto_fetch' in data) state.autoFetch = Boolean(data.auto_fetch);
+    if (Array.isArray(data.agents)) state.agents = data.agents;
     renderHeaderIndicator();
     if (isAgentModalOpen()) renderAgentModal();
     window.dispatchEvent(new CustomEvent(AGENT_STATE_EVENT, {
-        detail: { enabled: state.enabled, agents: state.agents }
+        detail: {
+            enabled: state.enabled,
+            auto_apply_commit: state.autoApplyCommit,
+            auto_fetch: state.autoFetch,
+            agents: state.agents,
+        }
     }));
 }
 
@@ -246,20 +521,20 @@ export async function fetchAgentState() {
     const res = await fetch('/v1/agents');
     if (!res.ok) return;
     const data = await res.json();
-    applyState(Boolean(data && data.enabled), data && data.agents);
+    applyState(data);
 }
 
-async function setAgentModeEnabled(enabled) {
+async function updateAgentConfig(patch) {
     const res = await fetch('/v1/agents/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: Boolean(enabled) })
+        body: JSON.stringify(patch)
     });
     if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
     }
     const data = await res.json();
-    applyState(Boolean(data && data.enabled), data && data.agents);
+    applyState(data);
 }
 
 async function disconnectAgent(agentId) {
@@ -272,8 +547,7 @@ async function disconnectAgent(agentId) {
 }
 
 export function handleAgentStateUpdate(data) {
-    if (!data || typeof data !== 'object') return;
-    applyState(Boolean(data.enabled), data.agents);
+    applyState(data);
 }
 
 function focusPromptInput() {
@@ -288,8 +562,10 @@ function handleCompletedSelectTask(task) {
 
     const content = typeof task.content === 'string' ? task.content : '';
     if (!content.trim()) return;
+    const targetConvId = state.convIdByTaskId.get(task.id) || store.activeConvId;
+    if (store.activeConvId !== targetConvId) return;
     const res = stageOrAppendContext(content);
-    if (res.ok && state.autoSendSelect && !isConversationProcessing(store.activeConvId)) {
+    if (res.ok && state.autoSendSelect && !isConversationProcessing(targetConvId)) {
         handleSend().catch(e => console.error('Auto-send after SELECT failed', e));
     }
 }
@@ -301,6 +577,26 @@ function handleCompletedBootstrapTask(task) {
 
     const content = typeof task.content === 'string' ? task.content : '';
     if (!content.trim()) return;
+    const targetConvId = state.convIdByTaskId.get(task.id) || store.activeConvId;
+    if (targetConvId !== store.activeConvId) return;
+    const res = stageOrAppendContext(content);
+    if (res.ok) focusPromptInput();
+}
+
+function handleCompletedBranchWorkTask(task) {
+    if (!task || task.type !== 'branch_work' || task.status !== 'completed') return;
+    if (state.handledBranchWorkTasks.has(task.id)) return;
+    state.handledBranchWorkTasks.add(task.id);
+
+    const summary = task.summary || {};
+    const targetConvId = state.convIdByTaskId.get(task.id) || store.activeConvId;
+    const targetConv = store.conversations.find(c => c.id === targetConvId);
+    const agent = state.agents.find(a => a.id === task.agent_id);
+    if (targetConv && summary.branch && summary.action === 'open') {
+        bindConversationBranch(targetConv, agent || { id: task.agent_id, repo_name: task.repo_name, branch: summary.branch, base_branch: summary.base_branch }, summary.branch, summary.base_branch, '', summary.worktree_path);
+    }
+    const content = typeof task.content === 'string' ? task.content : '';
+    if (!content.trim() || store.activeConvId !== targetConvId) return;
     const res = stageOrAppendContext(content);
     if (res.ok) focusPromptInput();
 }
@@ -348,6 +644,10 @@ function handleTaskPromptUpdate(task) {
             if (store.activeConvId === subChat.id) renderChat(true);
             return;
         }
+        if (task.summary && task.summary.branch) {
+            const agent = state.agents.find(a => a.id === task.agent_id);
+            bindConversationBranch(subChat, agent || { id: task.agent_id, repo_name: task.repo_name, branch: task.summary.branch }, task.summary.branch, '', subChat.taskMeta && subChat.taskMeta.task_name, task.summary.worktree_path);
+        }
         subChat.pendingContext = content;
         subChat.subChatError = '';
         subChat.subChatFilesCount = (task.summary && typeof task.summary.files_count === 'number')
@@ -378,34 +678,58 @@ export function handleAgentTaskUpdate(task) {
         handleCompletedSelectTask(task);
     } else if (task.type === 'bootstrap' && task.status === 'completed') {
         handleCompletedBootstrapTask(task);
+    } else if (task.type === 'branch_work' && task.status === 'completed') {
+        handleCompletedBranchWorkTask(task);
     } else if (task.type === 'task_prompt') {
         handleTaskPromptUpdate(task);
     }
     window.dispatchEvent(new CustomEvent(AGENT_TASK_EVENT, { detail: task }));
 }
 
-function resolveAgentTarget(repoName) {
+function resolveAgentTarget(repoName, preferredBranch, preferredAgentId) {
     if (!state.enabled || state.agents.length === 0) {
         return { agent: null, candidates: [] };
     }
+    if (preferredAgentId) {
+        const exact = state.agents.find(a => a.id === preferredAgentId);
+        if (exact) return { agent: exact, candidates: [exact] };
+    }
     const cleanRepo = typeof repoName === 'string' ? repoName.trim().toLowerCase() : '';
-    if (cleanRepo) {
-        const matches = state.agents.filter(a => String(a.repo_name || '').trim().toLowerCase() === cleanRepo);
-        if (matches.length === 1) return { agent: matches[0], candidates: matches };
-        if (matches.length > 1) return { agent: null, candidates: matches };
-        return { agent: null, candidates: [] };
+    const cleanBranch = typeof preferredBranch === 'string' ? preferredBranch.trim() : '';
+    let pool = cleanRepo
+        ? state.agents.filter(a => String(a.repo_name || '').trim().toLowerCase() === cleanRepo)
+        : state.agents.slice();
+
+    if (pool.length === 0) return { agent: null, candidates: [] };
+    if (cleanBranch) {
+        const exactBranch = pool.filter(a => a.branch === cleanBranch);
+        if (exactBranch.length === 1) return { agent: exactBranch[0], candidates: exactBranch };
+        const advertises = pool.filter(a => agentSupportsBranch(a, cleanBranch));
+        if (advertises.length === 1) return { agent: advertises[0], candidates: advertises };
+        if (advertises.length > 1) return { agent: null, candidates: advertises };
     }
-    if (state.agents.length === 1) {
-        return { agent: state.agents[0], candidates: state.agents };
-    }
-    return { agent: null, candidates: state.agents.slice() };
+    if (pool.length === 1) return { agent: pool[0], candidates: pool };
+    return { agent: null, candidates: pool };
 }
 
-async function dispatchTask(agent, type, payload, raw, cardKey) {
+async function dispatchTask(agent, type, payload, raw, cardKey, extraOptions) {
+    const binding = activeBranchBinding();
+    const options = { repo_name: agent.repo_name };
+    if (binding && (!binding.repoName || binding.repoName.toLowerCase() === String(agent.repo_name || '').toLowerCase())) {
+        if (binding.branch) options.branch = binding.branch;
+        if (binding.baseBranch) options.base_branch = binding.baseBranch;
+    }
+    if (type === 'apply') {
+        options.auto_apply_commit = state.autoApplyCommit;
+    }
+    if (extraOptions && typeof extraOptions === 'object') {
+        Object.assign(options, extraOptions);
+    }
+
     const res = await fetch(`/v1/agents/${encodeURIComponent(agent.id)}/tasks`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, payload, raw, options: { repo_name: agent.repo_name } })
+        body: JSON.stringify({ type, payload, raw, options })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -413,6 +737,8 @@ async function dispatchTask(agent, type, payload, raw, cardKey) {
     }
     if (data.task && data.task.id) {
         state.tasksById.set(data.task.id, data.task);
+        const convId = (extraOptions && extraOptions.convId) || store.activeConvId;
+        if (convId) state.convIdByTaskId.set(data.task.id, convId);
         if (cardKey) {
             state.taskIdByCardKey.set(cardKey, data.task.id);
             state.cardTypeByTaskId.set(data.task.id, type);
@@ -452,7 +778,7 @@ function openRepoPicker(anchor, candidates, onPick) {
         const item = document.createElement('button');
         item.type = 'button';
         item.className = 'popup-menu-item';
-        item.textContent = `${agent.repo_name} (${agent.apply_ui || 'tui'})`;
+        item.textContent = formatAgentShortLabel(agent);
         item.title = agent.root_dir || '';
         item.onclick = (e) => {
             e.stopPropagation();
@@ -475,13 +801,15 @@ function openRepoPicker(anchor, candidates, onPick) {
 }
 
 function buildAgentCardButton({ type, repoName, payload, raw, cardKey, idleIcon }) {
-    const target = resolveAgentTarget(repoName);
+    const binding = activeBranchBinding();
+    const target = resolveAgentTarget(repoName, binding && binding.branch, binding && binding.agentId);
     if (!target.agent && target.candidates.length === 0) return null;
 
     const btn = document.createElement('button');
     btn.type = 'button';
+    const branchHint = target.agent && binding && binding.branch ? ` @ ${binding.branch}` : '';
     const idleLabel = target.agent
-        ? (type === 'select' ? `Fetch · ${target.agent.repo_name}` : `Send · ${target.agent.repo_name}`)
+        ? (type === 'select' ? `Fetch · ${target.agent.repo_name}${branchHint}` : `Send · ${target.agent.repo_name}${branchHint}`)
         : (type === 'select' ? 'Fetch via Agent' : 'Send to Agent');
 
     const paint = () => {
@@ -536,6 +864,31 @@ function buildAgentCardButton({ type, repoName, payload, raw, cardKey, idleIcon 
     return btn;
 }
 
+export function maybeAutoFetchSelect(conv, msg, msgIndex) {
+    if (!state.enabled || !state.autoFetch || !conv || !msg) return;
+    const info = msg.selectInfo;
+    if (!info || !Array.isArray(info.items) || info.items.length === 0) return;
+    const binding = conv.agentBranch && typeof conv.agentBranch === 'object' ? conv.agentBranch : null;
+    info.items.forEach(item => {
+        if (!item) return;
+        const cardKey = `${conv.id}:${msgIndex}:select:${item.start}`;
+        if (state.autoFetchedSelectKeys.has(cardKey) || state.taskIdByCardKey.has(cardKey)) return;
+        const repoName = typeof item.repository === 'string' ? item.repository : '';
+        const target = resolveAgentTarget(repoName, binding && binding.branch, binding && binding.agentId);
+        if (!target.agent) return;
+        state.autoFetchedSelectKeys.add(cardKey);
+        const payload = {
+            phase: 'SELECT',
+            repository: repoName,
+            files: Array.isArray(item.files) ? item.files : [],
+            functions: Array.isArray(item.functions) ? item.functions : [],
+            search: Array.isArray(item.search) ? item.search : [],
+        };
+        dispatchTask(target.agent, 'select', payload, item.raw || '', cardKey, { convId: conv.id })
+            .catch(err => console.warn('Auto-fetch SELECT dispatch failed', err));
+    });
+}
+
 export function buildSelectAgentButton(item, rawBlock, cardKey) {
     if (!state.enabled || state.agents.length === 0) return null;
     const repoName = item && typeof item.repository === 'string' ? item.repository : '';
@@ -574,18 +927,21 @@ function resolveBootstrapAgent() {
     const match = state.agents.find(a => a.id === state.selectedBootstrapAgentId);
     if (match) return match;
     state.selectedBootstrapAgentId = state.agents[0].id;
+    state.selectedBootstrapBranch = state.agents[0].branch || '';
     return state.agents[0];
 }
 
 function effectiveBootstrapOptions(agent, override) {
     const base = override && typeof override === 'object' ? override : state.bootstrapOptions;
+    const multiWork = Boolean(base.multi_work);
     return {
         cli: Boolean(base.cli),
         xml: typeof base.xml === 'boolean' ? base.xml : Boolean(agent && agent.xml_mode),
         function_map: Boolean(base.function_map),
         prune: Boolean(base.prune),
         diff: Boolean(base.diff),
-        divide: Boolean(base.divide),
+        divide: multiWork ? false : Boolean(base.divide),
+        multi_work: multiWork,
     };
 }
 
@@ -601,6 +957,8 @@ async function dispatchSubChatTaskPrompt(agent, subChat) {
     if (!agent || !agent.id || !subChat || !subChat.taskMeta) return;
     const opts = effectiveBootstrapOptions(agent, null);
     opts.divide = false;
+    opts.multi_work = false;
+    if (subChat.taskMeta.branch) opts.branch = subChat.taskMeta.branch;
     subChat.subChatState = 'loading';
     subChat.subChatError = '';
     saveConversationToBackend(subChat);
@@ -614,6 +972,7 @@ async function dispatchSubChatTaskPrompt(agent, subChat) {
                 type: 'task_prompt',
                 payload: {
                     task_name: subChat.taskMeta.task_name || subChat.title,
+                    branch: subChat.taskMeta.branch || '',
                     sub_prompt: subChat.taskMeta.sub_prompt || '',
                     files: Array.isArray(subChat.taskMeta.files) ? subChat.taskMeta.files : [],
                     functions: Array.isArray(subChat.taskMeta.functions) ? subChat.taskMeta.functions : [],
@@ -645,7 +1004,8 @@ async function dispatchSubChatTaskPrompt(agent, subChat) {
 export function retrySubChatFetch(subChat) {
     if (!subChat || !subChat.taskMeta) return;
     const repoName = subChat.taskMeta.repository || '';
-    const target = resolveAgentTarget(repoName);
+    const branch = subChat.taskMeta.branch || '';
+    const target = resolveAgentTarget(repoName, branch, subChat.agentBranch && subChat.agentBranch.agentId);
     const agent = target.agent || (target.candidates.length > 0 ? target.candidates[0] : null);
     if (!agent) {
         subChat.subChatState = 'no-agent';
@@ -662,7 +1022,7 @@ export function retrySubChatFetch(subChat) {
     dispatchSubChatTaskPrompt(agent, subChat);
 }
 
-export function openOrCreateTaskSubChat({ parentConv, task, taskKey, megaTaskName, repoName, anchorEl }) {
+export function openOrCreateTaskSubChat({ parentConv, task, taskKey, megaTaskName, repoName, branch, anchorEl }) {
     if (!parentConv || !task || !taskKey) return;
     const existing = findSubChat(parentConv.id, taskKey);
     if (existing) {
@@ -670,9 +1030,14 @@ export function openOrCreateTaskSubChat({ parentConv, task, taskKey, megaTaskNam
         return;
     }
 
+    const taskBranch = branch || (task && task.branch) || '';
     const launch = (agent) => {
-        const subChat = createSubChat(parentConv, task, taskKey, megaTaskName, repoName || (agent && agent.repo_name) || '');
+        const enrichedTask = taskBranch ? { ...task, branch: taskBranch } : task;
+        const subChat = createSubChat(parentConv, enrichedTask, taskKey, megaTaskName, repoName || (agent && agent.repo_name) || '');
         if (!subChat) return;
+        if (taskBranch && agent) {
+            bindConversationBranch(subChat, agent, taskBranch, agent.base_branch || agent.branch || '', task.task_name || '', '');
+        }
         if (agent) {
             dispatchSubChatTaskPrompt(agent, subChat);
             return;
@@ -689,7 +1054,7 @@ export function openOrCreateTaskSubChat({ parentConv, task, taskKey, megaTaskNam
         renderChat(true);
     };
 
-    const target = resolveAgentTarget(repoName || '');
+    const target = resolveAgentTarget(repoName || '', taskBranch, '');
     if (target.agent) {
         launch(target.agent);
     } else if (target.candidates.length > 1 && anchorEl) {
@@ -697,6 +1062,43 @@ export function openOrCreateTaskSubChat({ parentConv, task, taskKey, megaTaskNam
     } else {
         launch(target.candidates[0] || null);
     }
+}
+
+async function dispatchBranchWorkAction(agent, payload, opts, convId) {
+    const res = await fetch(`/v1/agents/${encodeURIComponent(agent.id)}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            type: 'branch_work',
+            payload,
+            raw: '',
+            options: opts || {}
+        })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(data.message || `HTTP ${res.status}`);
+    }
+    if (data.task && data.task.id) {
+        state.tasksById.set(data.task.id, data.task);
+        if (convId) state.convIdByTaskId.set(data.task.id, convId);
+        if (payload.bootstrap) state.bootstrapTaskId = data.task.id;
+        window.dispatchEvent(new CustomEvent(AGENT_TASK_EVENT, { detail: data.task }));
+    }
+    return data.task;
+}
+
+export async function requestOpenBranchWork(agent, branchPayload, cfg) {
+    if (!agent || !agent.id) return;
+    if (cfg && cfg.newChat) createNewChat();
+    const conv = getActiveConversation();
+    const opts = effectiveBootstrapOptions(agent, null);
+    opts.bootstrap = Boolean(branchPayload && branchPayload.bootstrap);
+    const payload = { action: 'open', ...(branchPayload || {}) };
+    if (conv && payload.branch) {
+        bindConversationBranch(conv, agent, payload.branch, payload.base_branch || agent.base_branch || agent.branch, payload.task_name || '', '');
+    }
+    return dispatchBranchWorkAction(agent, payload, opts, conv && conv.id);
 }
 
 export async function requestRepoBootstrap(agent, options, cfg) {
@@ -715,6 +1117,7 @@ export async function requestRepoBootstrap(agent, options, cfg) {
     if (data.task && data.task.id) {
         state.bootstrapTaskId = data.task.id;
         state.tasksById.set(data.task.id, data.task);
+        state.convIdByTaskId.set(data.task.id, store.activeConvId);
         window.dispatchEvent(new CustomEvent(AGENT_TASK_EVENT, { detail: data.task }));
     }
 }
@@ -750,9 +1153,10 @@ function paintBootstrapStatus(statusEl, fetchBtn) {
     fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
     if (task.status === 'completed') {
         const count = task.summary && typeof task.summary.files_count === 'number' ? task.summary.files_count : null;
+        const branch = task.summary && task.summary.branch ? ` @ ${task.summary.branch}` : '';
         statusEl.textContent = count !== null
-            ? `Loaded ${task.repo_name} (${count.toLocaleString()} files) · type your request below`
-            : `Loaded ${task.repo_name} · type your request below`;
+            ? `Loaded ${task.repo_name}${branch} (${count.toLocaleString()} files) · type your request below`
+            : `Loaded ${task.repo_name}${branch} · type your request below`;
         statusEl.className = 'text-xs font-mono text-gb-greenAccent';
     } else {
         statusEl.textContent = task.error || task.message || 'Failed to fetch file tree';
@@ -778,7 +1182,7 @@ export function createRepoChatGeneratorElement() {
 
     const desc = document.createElement('p');
     desc.className = 'text-xs text-gb-fgDark leading-relaxed';
-    desc.textContent = 'Select a connected repository and fetch its AST map + system instructions into the composer.';
+    desc.textContent = 'Select a connected repository (and optional branch worktree) to fetch its AST map + system instructions.';
 
     const row = document.createElement('div');
     row.className = 'flex flex-col sm:flex-row gap-2';
@@ -789,15 +1193,10 @@ export function createRepoChatGeneratorElement() {
     state.agents.forEach(agent => {
         const opt = document.createElement('option');
         opt.value = agent.id;
-        const branch = agent.branch ? ` (${agent.branch})` : '';
-        opt.textContent = `${agent.repo_name}${branch}`;
+        opt.textContent = formatAgentShortLabel(agent);
         opt.selected = agent.id === selected.id;
         select.appendChild(opt);
     });
-    select.onchange = () => {
-        state.selectedBootstrapAgentId = select.value;
-        renderOpts();
-    };
 
     const fetchBtn = document.createElement('button');
     fetchBtn.type = 'button';
@@ -805,6 +1204,64 @@ export function createRepoChatGeneratorElement() {
     fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
 
     row.append(select, fetchBtn);
+
+    const branchHost = document.createElement('div');
+    branchHost.className = 'flex flex-col gap-2';
+
+    const renderBranchRow = () => {
+        branchHost.innerHTML = '';
+        const current = resolveBootstrapAgent();
+        if (!current || !current.multi_work) return;
+
+        const brRow = document.createElement('div');
+        brRow.className = 'flex items-center gap-2 flex-wrap';
+
+        const brSelect = document.createElement('select');
+        brSelect.className = 'form-input font-mono text-xs flex-1 min-w-[160px]';
+        brSelect.setAttribute('aria-label', 'Select branch');
+        const branches = Array.isArray(current.branches) && current.branches.length > 0
+            ? current.branches
+            : (current.branch ? [current.branch] : []);
+        if (!state.selectedBootstrapBranch || !branches.includes(state.selectedBootstrapBranch)) {
+            state.selectedBootstrapBranch = current.branch || branches[0] || '';
+        }
+        branches.forEach(b => {
+            const opt = document.createElement('option');
+            opt.value = b;
+            opt.textContent = b === current.branch ? `${b} (active)` : b;
+            opt.selected = b === state.selectedBootstrapBranch;
+            brSelect.appendChild(opt);
+        });
+        brSelect.disabled = state.bootstrapNewBranchMode;
+        brSelect.onchange = () => { state.selectedBootstrapBranch = brSelect.value; };
+
+        const newToggle = buildBootstrapChip('+ New Branch', 'Create an isolated git worktree branch on this repo', state.bootstrapNewBranchMode, (next) => {
+            state.bootstrapNewBranchMode = next;
+            renderBranchRow();
+        });
+
+        brRow.append(brSelect, newToggle);
+        branchHost.appendChild(brRow);
+
+        if (state.bootstrapNewBranchMode) {
+            const newInput = document.createElement('input');
+            newInput.type = 'text';
+            newInput.className = 'form-input font-mono text-xs';
+            newInput.placeholder = 'New branch name (e.g. mw/refactor-auth)';
+            newInput.value = state.bootstrapNewBranchName;
+            newInput.oninput = () => { state.bootstrapNewBranchName = newInput.value; };
+            branchHost.appendChild(newInput);
+        }
+    };
+
+    select.onchange = () => {
+        state.selectedBootstrapAgentId = select.value;
+        const next = resolveBootstrapAgent();
+        state.selectedBootstrapBranch = (next && next.branch) || '';
+        state.bootstrapNewBranchMode = false;
+        renderBranchRow();
+        renderOpts();
+    };
 
     const optsRow = document.createElement('div');
     optsRow.className = 'flex flex-wrap items-center gap-1.5';
@@ -820,14 +1277,18 @@ export function createRepoChatGeneratorElement() {
             { key: 'prune', label: 'Prune', title: 'Include context pruning instructions', val: eff.prune },
             { key: 'diff', label: 'Git/TFS Diff', title: 'Include current uncommitted diff', val: eff.diff },
             { key: 'divide', label: 'Divide Tasks', title: 'Plan and split a large request into a TASK payload for Sub-Chats', val: eff.divide },
+            { key: 'multi_work', label: 'Multi Work', title: 'Plan parallel branched work items as a MULTI_WORK payload', val: eff.multi_work },
         ];
         defs.forEach(def => {
             optsRow.appendChild(buildBootstrapChip(def.label, def.title, def.val, (next) => {
                 state.bootstrapOptions[def.key] = next;
+                if (def.key === 'multi_work' && next) state.bootstrapOptions.divide = false;
+                if (def.key === 'divide' && next) state.bootstrapOptions.multi_work = false;
                 renderOpts();
             }));
         });
     };
+    renderBranchRow();
     renderOpts();
 
     const statusEl = document.createElement('div');
@@ -842,7 +1303,19 @@ export function createRepoChatGeneratorElement() {
         const current = resolveBootstrapAgent();
         if (!current) return;
         fetchBtn.disabled = true;
-        requestRepoBootstrap(current, null, { newChat: false }).catch(err => {
+        const newBranch = state.bootstrapNewBranchMode ? state.bootstrapNewBranchName.trim() : '';
+        const targetBranch = newBranch || state.selectedBootstrapBranch;
+        const useBranchWork = Boolean(current.multi_work && (newBranch || (targetBranch && targetBranch !== current.branch)));
+        const actionPromise = useBranchWork
+            ? requestOpenBranchWork(current, {
+                branch: targetBranch,
+                task_name: targetBranch,
+                base_branch: current.base_branch || current.branch,
+                bootstrap: true,
+            }, { newChat: false })
+            : requestRepoBootstrap(current, null, { newChat: false });
+
+        actionPromise.catch(err => {
             console.error('Failed to fetch file tree', err);
             statusEl.textContent = err.message || 'Failed to fetch file tree';
             statusEl.className = 'text-xs font-mono text-gb-redAccent';
@@ -861,7 +1334,7 @@ export function createRepoChatGeneratorElement() {
     };
     window.addEventListener(AGENT_TASK_EVENT, onTaskEvent);
 
-    card.append(head, desc, row, optsRow, statusEl);
+    card.append(head, desc, row, branchHost, optsRow, statusEl);
     syncStatus();
     return card;
 }
@@ -888,7 +1361,7 @@ export function initAgentMode() {
         toggle.addEventListener('change', async () => {
             toggle.disabled = true;
             try {
-                await setAgentModeEnabled(toggle.checked);
+                await updateAgentConfig({ enabled: toggle.checked });
             } catch (e) {
                 console.error('Failed to update Agentic Mode', e);
                 toggle.checked = state.enabled;
@@ -898,10 +1371,40 @@ export function initAgentMode() {
         });
     }
 
+    const autoFetch = el('agent-autofetch-toggle');
+    if (autoFetch) {
+        autoFetch.addEventListener('change', async () => {
+            autoFetch.disabled = true;
+            try {
+                await updateAgentConfig({ auto_fetch: autoFetch.checked });
+            } catch (e) {
+                console.error('Failed to update Auto-fetch setting', e);
+                autoFetch.checked = state.autoFetch;
+            } finally {
+                autoFetch.disabled = false;
+            }
+        });
+    }
+
     const autoSend = el('agent-autosend-toggle');
     if (autoSend) {
         autoSend.checked = state.autoSendSelect;
         autoSend.addEventListener('change', () => saveAutoSendPref(autoSend.checked));
+    }
+
+    const autoApply = el('agent-auto-apply-commit-toggle');
+    if (autoApply) {
+        autoApply.addEventListener('change', async () => {
+            autoApply.disabled = true;
+            try {
+                await updateAgentConfig({ auto_apply_commit: autoApply.checked });
+            } catch (e) {
+                console.error('Failed to update Auto apply & commit setting', e);
+                autoApply.checked = state.autoApplyCommit;
+            } finally {
+                autoApply.disabled = false;
+            }
+        });
     }
 
     renderHeaderIndicator();

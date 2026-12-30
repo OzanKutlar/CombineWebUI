@@ -101,6 +101,87 @@ class AgentRegistryTests(unittest.TestCase):
         self.assertEqual(reg.list_agents(), [])
         self.assertFalse(reg.has_agent(agent['id']))
 
+    def test_multi_work_allows_concurrent_agents_on_same_repo(self):
+        reg = AgentRegistry()
+        a1, tok1 = reg.register({
+            'repo_name': 'AI-Tools',
+            'root_dir': '/tmp/AI-Tools',
+            'branch': 'main',
+            'multi_work': True,
+            'hostname': 'dev-box',
+            'pid': 1001,
+            'branches': ['main', 'mw/a', 'mw/b'],
+        })
+        a2, tok2 = reg.register({
+            'repo_name': 'AI-Tools',
+            'root_dir': '/tmp/AI-Tools',
+            'branch': 'mw/a',
+            'multi_work': True,
+            'hostname': 'dev-box',
+            'pid': 1002,
+            'branches': ['main', 'mw/a', 'mw/b'],
+        })
+        self.assertNotEqual(a1['id'], a2['id'])
+        self.assertTrue(reg.verify_token(a1['id'], tok1))
+        self.assertTrue(reg.verify_token(a2['id'], tok2))
+        self.assertEqual(len(reg.list_agents()), 2)
+
+        # Same process re-registering replaces only its own entry.
+        a1_re, tok1_re = reg.register({
+            'repo_name': 'AI-Tools',
+            'root_dir': '/tmp/AI-Tools',
+            'branch': 'main',
+            'multi_work': True,
+            'hostname': 'dev-box',
+            'pid': 1001,
+        })
+        self.assertFalse(reg.verify_token(a1['id'], tok1))
+        self.assertTrue(reg.verify_token(a1_re['id'], tok1_re))
+        self.assertTrue(reg.verify_token(a2['id'], tok2))
+        self.assertEqual(len(reg.list_agents()), 2)
+
+    def test_heartbeat_updates_branches_worktrees_and_multi_work_tasks(self):
+        reg = AgentRegistry()
+        agent, _ = reg.register({
+            'repo_name': 'AI-Tools',
+            'root_dir': '/tmp/AI-Tools',
+            'branch': 'main',
+            'multi_work': True,
+            'branches': ['main'],
+        })
+        updated, changed = reg.heartbeat(agent['id'], status='idle', repo_state={
+            'branch': 'mw/feature',
+            'branches': ['main', 'mw/feature', 'main'],
+            'worktrees': [{'path': '/tmp/wt/feature', 'branch': 'mw/feature', 'commit': 'abc1234'}],
+            'multi_work_tasks': [{'task_name': 'Feature', 'branch': 'mw/feature', 'status': 'done', 'commit_hash': 'abc1234'}],
+        })
+        self.assertTrue(changed)
+        self.assertEqual(updated['branch'], 'mw/feature')
+        self.assertEqual(updated['branches'], ['main', 'mw/feature'])
+        self.assertEqual(len(updated['worktrees']), 1)
+        self.assertEqual(updated['multi_work_tasks'][0]['status'], 'done')
+
+    def test_branch_work_task_lifecycle(self):
+        reg = AgentRegistry()
+        agent, _ = reg.register({
+            'repo_name': 'AI-Tools',
+            'root_dir': '/tmp/AI-Tools',
+            'branch': 'main',
+            'multi_work': True,
+        })
+        task = reg.enqueue_task(agent['id'], 'branch_work', {'action': 'open', 'branch': 'mw/test', 'bootstrap': True})
+        self.assertEqual(task['type'], 'branch_work')
+        dispatch, _, _ = asyncio.run(reg.poll_task(agent['id'], timeout=1.0))
+        self.assertEqual(dispatch['type'], 'branch_work')
+        self.assertEqual(dispatch['payload']['branch'], 'mw/test')
+        done, _ = reg.complete_task(agent['id'], task['id'], {
+            'status': 'ok',
+            'content': '--- DIRECTORY AST MAP ---',
+            'summary': {'action': 'open', 'branch': 'mw/test', 'files_count': 10}
+        })
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(done['summary']['branch'], 'mw/test')
+
 
 if __name__ == '__main__':
     unittest.main()

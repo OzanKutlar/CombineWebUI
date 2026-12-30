@@ -1035,6 +1035,13 @@ function buildTaskRow(task, idx, item, taskCtx, updateProgress) {
     const titleRow = document.createElement('div');
     titleRow.className = 'flex items-center gap-2 flex-wrap';
     titleRow.appendChild(selectTextSpan(task.task_name || `Task ${idx + 1}`, 'text-sm font-bold text-gb-fgLightest'));
+    if (task.branch) {
+        const branchBadge = document.createElement('span');
+        branchBadge.className = 'prune-badge agent-badge-mw font-mono';
+        branchBadge.textContent = task.branch;
+        branchBadge.title = 'Target git branch: ' + task.branch;
+        titleRow.appendChild(branchBadge);
+    }
 
     const chipHost = document.createElement('span');
     chipHost.className = 'inline-flex items-center';
@@ -1081,6 +1088,7 @@ function buildTaskRow(task, idx, item, taskCtx, updateProgress) {
             taskKey,
             megaTaskName: item.mega_task_name || '',
             repoName: item.repository || '',
+            branch: task.branch || '',
             anchorEl: openBtn
         });
         paint();
@@ -1151,15 +1159,17 @@ function createTaskCard(item, rawBlock, taskCtx) {
     const header = document.createElement('div');
     header.className = 'p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gb-bgLight2';
 
+    const isMultiWork = item && item.phase === 'MULTI_WORK';
     const infoDiv = document.createElement('div');
     infoDiv.className = 'flex items-center gap-3 min-w-0';
-    infoDiv.innerHTML = '<div class="p-2 bg-gb-bgLight1 rounded-md border border-gb-bgLight3 shrink-0"><i data-lucide="list-tree" class="w-5 h-5 text-gb-purpleAccent"></i></div>';
+    infoDiv.innerHTML = `<div class="p-2 bg-gb-bgLight1 rounded-md border border-gb-bgLight3 shrink-0"><i data-lucide="${isMultiWork ? 'git-branch' : 'list-tree'}" class="w-5 h-5 text-gb-purpleAccent"></i></div>`;
 
     const textCol = document.createElement('div');
     textCol.className = 'flex flex-col min-w-0';
     const titleRow = document.createElement('div');
     titleRow.className = 'flex items-center gap-2 flex-wrap';
-    titleRow.appendChild(selectTextSpan(`Task Division · ${item.mega_task_name || 'Unnamed Task'}`, 'text-sm font-bold text-gb-fgLightest'));
+    const cardPrefix = isMultiWork ? 'Multi Work' : 'Task Division';
+    titleRow.appendChild(selectTextSpan(`${cardPrefix} · ${item.mega_task_name || 'Unnamed Task'}`, 'text-sm font-bold text-gb-fgLightest'));
     if (item && typeof item.repository === 'string' && item.repository.trim()) {
         const badge = document.createElement('span');
         badge.className = 'prune-badge prune-badge-repo';
