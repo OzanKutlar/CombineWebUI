@@ -108,7 +108,7 @@ export function renderChat(preserveScroll = false) {
         } else {
             const repoGen = createRepoChatGeneratorElement();
             if (repoGen) {
-                empty.className = 'repo-gen-empty-shell my-auto w-full max-w-[580px] px-2 py-4 flex flex-col items-stretch';
+                empty.className = 'repo-gen-empty-shell my-auto w-full max-w-[960px] px-2 py-2 flex flex-col items-stretch';
                 empty.appendChild(repoGen);
             } else {
                 empty.className = 'flex flex-col items-center justify-center h-full text-gb-bgLight3 gap-4 mt-10 px-4 w-full max-w-2xl animate-fade-in-up';

@@ -1416,11 +1416,11 @@ export function createRepoChatGeneratorElement() {
     const desc = document.createElement('p');
     desc.className = 'repo-gen-desc';
     desc.textContent = 'Configure and generate repository context, or just type below.';
-    applyStagger(desc, 40);
+    applyStagger(desc, 35);
 
     const fields = document.createElement('div');
     fields.className = 'repo-gen-fields';
-    applyStagger(fields, 80);
+    applyStagger(fields, 70);
 
     const duplicateRepos = getDuplicateRepoNames(state.agents);
     const repoOptions = state.agents.map(agent => ({
@@ -1447,14 +1447,17 @@ export function createRepoChatGeneratorElement() {
         },
     });
 
-    const branchGrid = document.createElement('div');
-    branchGrid.className = 'repo-gen-field-grid';
+    const fieldsGrid = document.createElement('div');
+    fieldsGrid.className = 'repo-gen-fields-grid';
+    fieldsGrid.appendChild(repoField.field);
 
     const branchHost = document.createElement('div');
     branchHost.className = 'repo-gen-branch-host';
 
     const renderBranchAndWorktree = () => {
-        branchGrid.replaceChildren();
+        for (let i = 0; i < 4 && fieldsGrid.children.length > 1; i += 1) {
+            fieldsGrid.lastElementChild.remove();
+        }
         branchHost.replaceChildren();
         const current = resolveBootstrapAgent();
         if (!current) return;
@@ -1524,7 +1527,7 @@ export function createRepoChatGeneratorElement() {
             },
         });
 
-        branchGrid.append(branchField.field, worktreeField.field);
+        fieldsGrid.append(branchField.field, worktreeField.field);
 
         if (current.multi_work && state.bootstrapNewBranchMode) {
             const newInput = document.createElement('input');
@@ -1536,29 +1539,37 @@ export function createRepoChatGeneratorElement() {
             newInput.oninput = () => { state.bootstrapNewBranchName = newInput.value; };
             branchHost.appendChild(newInput);
         }
-        refreshIcons(branchGrid);
+        refreshIcons(fieldsGrid);
     };
 
-    fields.append(repoField.field, branchGrid, branchHost);
+    fields.append(fieldsGrid, branchHost);
 
     const dividerTop = document.createElement('div');
     dividerTop.className = 'repo-gen-divider';
-    applyStagger(dividerTop, 120);
+    applyStagger(dividerTop, 105);
 
     const sectionsWrap = document.createElement('div');
     sectionsWrap.className = 'repo-gen-sections';
-    applyStagger(sectionsWrap, 150);
+    applyStagger(sectionsWrap, 135);
 
     const dividerBottom = document.createElement('div');
     dividerBottom.className = 'repo-gen-divider';
-    applyStagger(dividerBottom, 200);
+    applyStagger(dividerBottom, 175);
+
+    const footerBar = document.createElement('div');
+    footerBar.className = 'repo-gen-footer-bar';
+    applyStagger(footerBar, 205);
 
     const footerMeta = document.createElement('div');
     footerMeta.className = 'repo-gen-footer';
-    applyStagger(footerMeta, 230);
 
     const enabledCountEl = document.createElement('span');
     enabledCountEl.className = 'repo-gen-footer-meta';
+
+    const metaSep = document.createElement('span');
+    metaSep.className = 'repo-gen-meta-sep';
+    metaSep.textContent = '·';
+    metaSep.setAttribute('aria-hidden', 'true');
 
     const estimateEl = document.createElement('span');
     estimateEl.className = 'repo-gen-footer-meta';
@@ -1566,7 +1577,7 @@ export function createRepoChatGeneratorElement() {
     estimateEl.dataset.state = 'pending';
     estimateEl.dataset.lastText = 'Context estimate: pending';
 
-    footerMeta.append(enabledCountEl, estimateEl);
+    footerMeta.append(enabledCountEl, metaSep, estimateEl);
 
     const statusWrap = document.createElement('div');
     statusWrap.className = 'repo-gen-status-wrap repo-gen-hidden';
@@ -1578,7 +1589,8 @@ export function createRepoChatGeneratorElement() {
     fetchBtn.type = 'button';
     fetchBtn.className = 'repo-gen-fetch-btn repo-gen-fetch-btn-full';
     fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
-    applyStagger(fetchBtn, 270);
+
+    footerBar.append(footerMeta, fetchBtn);
 
     let lastToggledKey = null;
     let prevEnabledCount = null;
@@ -1676,7 +1688,7 @@ export function createRepoChatGeneratorElement() {
     };
     window.addEventListener(AGENT_TASK_EVENT, onTaskEvent);
 
-    card.append(headRow, desc, fields, dividerTop, sectionsWrap, dividerBottom, footerMeta, statusWrap, fetchBtn);
+    card.append(headRow, desc, fields, dividerTop, sectionsWrap, dividerBottom, statusWrap, footerBar);
     syncStatus();
     return card;
 }
