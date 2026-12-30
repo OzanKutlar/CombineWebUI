@@ -1,11 +1,12 @@
-import { store, getActiveConversation, touchConversation, sanitizeGenerationPrefs } from './storage.js';
+import { store, getActiveConversation, isSubChat, touchConversation, sanitizeGenerationPrefs } from './storage.js';
 import { countTokens, applyActiveTokenLimit, updateTokenCount, learnModelTokenLimitFromError } from './tokens.js';
 import { createMessageElement, formatMarkdown } from './message.js';
-import { createRepoChatGeneratorElement } from './agentMode.js';
-import { saveHistory, renderSidebar } from './sidebar.js';
+import { createRepoChatGeneratorElement, applyPendingSubChatContext, retrySubChatFetch, getSubChatStatus } from './agentMode.js';
+import { saveHistory, renderSidebar, switchToConversation } from './sidebar.js';
 import { handlePrunePayload } from './prune.js';
 import { handleExecutionPayload } from './execution.js';
 import { handleSelectPayload } from './selectPayload.js';
+import { handleTaskPayload } from './taskPayload.js';
 import { isStreamingModel } from './models.js';
 import { extractReasoningDelta, splitInlineThinking, getInlineTags, buildReplayHistory } from './reasoning.js';
 import { renderChatNav, scrollToMessageTop } from './chatNav.js';
@@ -55,11 +56,27 @@ const STREAM_CONTENT_CLASS = 'prose prose-invert prose-gruvbox max-w-none text-s
 export function updateHeaderTitle() {
     const active = getActiveConversation();
     const titleEl = document.getElementById('header-chat-title');
+    const backBtn = document.getElementById('subchat-back-btn');
+    const badgeEl = document.getElementById('subchat-badge');
     const title = (active && active.title) ? active.title : 'New Chat';
 
     if (titleEl) {
         titleEl.textContent = title;
         titleEl.title = title;
+    }
+    const sub = isSubChat(active);
+    if (badgeEl) {
+        badgeEl.classList.toggle('hidden', !sub);
+        badgeEl.title = (sub && active.megaTaskName) ? `Task Division: ${active.megaTaskName}` : 'Sub-Chat';
+    }
+    if (backBtn) {
+        backBtn.classList.toggle('hidden', !sub || !active.parentConvId);
+        if (sub && active.parentConvId) {
+            backBtn.title = `Back to parent chat: ${active.parentTitle || 'Parent Chat'}`;
+            backBtn.onclick = () => switchToConversation(active.parentConvId);
+        } else {
+            backBtn.onclick = null;
+        }
     }
     document.title = `${title} - CombineWebUI`;
 }
@@ -78,14 +95,21 @@ export function renderChat(preserveScroll = false) {
     chatContainer.innerHTML = '';
 
     const active = getActiveConversation();
+    if (isSubChat(active) && active.pendingContext && active.messages.length === 0) {
+        applyPendingSubChatContext(active);
+    }
     const history = active ? active.messages : [];
 
     if (history.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'flex flex-col items-center justify-center h-full text-gb-bgLight3 gap-4 mt-10 px-4 w-full max-w-2xl animate-fade-in-up';
-        empty.innerHTML = '<i data-lucide="message-square-dashed" class="w-16 h-16 opacity-50"></i><p class="font-medium text-gb-fgDark">No chat history. Start a conversation below.</p>';
-        const repoGen = createRepoChatGeneratorElement();
-        if (repoGen) empty.appendChild(repoGen);
+        if (isSubChat(active)) {
+            empty.appendChild(buildSubChatEmptyState(active));
+        } else {
+            empty.innerHTML = '<i data-lucide="message-square-dashed" class="w-16 h-16 opacity-50"></i><p class="font-medium text-gb-fgDark">No chat history. Start a conversation below.</p>';
+            const repoGen = createRepoChatGeneratorElement();
+            if (repoGen) empty.appendChild(repoGen);
+        }
         chatContainer.appendChild(empty);
     } else {
         history.forEach((msg, i) => {
@@ -100,6 +124,51 @@ export function renderChat(preserveScroll = false) {
     }
     renderChatNav();
     lucide.createIcons();
+}
+
+function buildSubChatEmptyState(subChat) {
+    const card = document.createElement('div');
+    card.className = 'repo-gen-card';
+
+    const status = getSubChatStatus(subChat);
+    const head = document.createElement('div');
+    head.className = 'flex items-center gap-2 text-sm font-bold text-gb-fgLightest';
+
+    const desc = document.createElement('p');
+    desc.className = 'text-xs text-gb-fgDark leading-relaxed';
+
+    if (status === 'loading') {
+        head.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 text-gb-aquaAccent animate-spin"></i><span>Preparing Sub-Chat Context…</span>';
+        desc.textContent = 'Asking combineCopy --agent to resolve the files and assemble the prompt into the composer.';
+    } else if (status === 'error') {
+        head.innerHTML = '<i data-lucide="alert-triangle" class="w-4 h-4 text-gb-redAccent"></i><span>Could Not Fetch Files</span>';
+        desc.textContent = subChat.subChatError || 'The repo agent failed to prepare this sub-task.';
+    } else if (status === 'no-agent') {
+        head.innerHTML = '<i data-lucide="plug-zap" class="w-4 h-4 text-gb-yellowAccent"></i><span>Agent Not Connected</span>';
+        desc.textContent = 'The sub-task prompt is ready in the composer. Connect combineCopy --agent and click Fetch Files to pull in the context automatically.';
+    } else {
+        head.innerHTML = '<i data-lucide="list-tree" class="w-4 h-4 text-gb-purpleAccent"></i><span>Sub-Chat Ready</span>';
+        const count = typeof subChat.subChatFilesCount === 'number' ? subChat.subChatFilesCount : null;
+        desc.textContent = count !== null
+            ? `Loaded ${count.toLocaleString()} file${count === 1 ? '' : 's'} and the sub-task prompt into the composer. Review and press Send.`
+            : 'This isolated Sub-Chat is hidden from All Chats. Review the prompt in the composer and press Send.';
+    }
+
+    card.append(head, desc);
+
+    if (status === 'error' || status === 'no-agent') {
+        const actions = document.createElement('div');
+        actions.className = 'flex items-center gap-2 pt-1';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'repo-gen-fetch-btn';
+        retryBtn.innerHTML = '<i data-lucide="refresh-cw" class="w-4 h-4"></i><span>Fetch Files</span>';
+        retryBtn.onclick = () => retrySubChatFetch(subChat);
+        actions.appendChild(retryBtn);
+        card.appendChild(actions);
+    }
+
+    return card;
 }
 
 function maxConcurrentAlert() {
@@ -552,8 +621,9 @@ function finalizeVariant(conv, index, vid) {
 
     const pathView = conv.messages.slice(0, index).concat([target]);
     handleExecutionPayload(target, pathView);
-    // Parsed once here and cached; rendering only reads selectInfo.
+    // Parsed once here and cached; rendering only reads selectInfo / taskInfo.
     handleSelectPayload(target);
+    handleTaskPayload(target);
     if (target === conv.messages[index]) {
         // Fresh: a file the user restored by hand is pruned again only when a
         // new reply asks for it, never by a replay of an old one.

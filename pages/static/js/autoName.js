@@ -26,6 +26,10 @@ function executionJsonRegex() {
     return /```(?:json)?\s*\{[\s\S]*?"phase"\s*:\s*"EXECUTION"[\s\S]*?\n```/ig;
 }
 
+function taskJsonRegex() {
+    return /```(?:json)?\s*\{(?:(?!```)[\s\S])*?"phase"\s*:\s*"TASK"(?:(?!```)[\s\S])*?\}\s*```/ig;
+}
+
 function payloadTagRegex() {
     return /<([a-zA-Z0-9_]+_payload)>[\s\S]*?<\/\1>/ig;
 }
@@ -108,6 +112,7 @@ function stripPayloadBlocks(text) {
         .replace(pruneJsonRegex(), '')
         .replace(selectJsonRegex(), '')
         .replace(executionJsonRegex(), '')
+        .replace(taskJsonRegex(), '')
         .replace(payloadTagRegex(), '')
         .replace(/\n{3,}/g, '\n\n')
         .trim();

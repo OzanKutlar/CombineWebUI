@@ -3250,3 +3250,160 @@ body {
     background: rgb(var(--gb-aqua-accent) / 0.15);
     color: rgb(var(--gb-aqua-accent));
 }
+
+/* Task Division (TASK payload) & Sub-Chats */
+.subchat-back-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid rgb(var(--gb-bg-light-3));
+    background: rgb(var(--gb-bg-darkest));
+    color: rgb(var(--gb-fg-medium));
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.subchat-back-btn:hover {
+    border-color: rgb(var(--gb-purple-accent) / 0.6);
+    color: rgb(var(--gb-fg-lightest));
+    background: rgb(var(--gb-bg-light-1));
+}
+
+.subchat-badge {
+    padding: 2px 7px;
+    border-radius: 9999px;
+    border: 1px solid rgb(var(--gb-purple-accent) / 0.45);
+    background: rgb(var(--gb-purple-accent) / 0.15);
+    color: rgb(var(--gb-purple-accent));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.task-card-row {
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.task-card-index {
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    background: rgb(var(--gb-bg-light-1));
+    border: 1px solid rgb(var(--gb-bg-light-3));
+    color: rgb(var(--gb-fg-medium));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+
+.task-open-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    border: 1px solid rgb(var(--gb-purple-accent) / 0.5);
+    background: rgb(var(--gb-purple-accent) / 0.16);
+    color: rgb(var(--gb-purple-accent));
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.task-open-btn:hover {
+    background: rgb(var(--gb-purple-accent) / 0.28);
+    border-color: rgb(var(--gb-purple-accent));
+}
+
+.task-open-btn:active {
+    transform: scale(0.96);
+}
+
+.task-open-btn-active {
+    border-color: rgb(var(--gb-aqua-accent) / 0.5);
+    background: rgb(var(--gb-aqua-accent) / 0.14);
+    color: rgb(var(--gb-aqua-accent));
+}
+
+.task-status-chip {
+    padding: 1px 6px;
+    border-radius: 9999px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.task-status-open {
+    background: rgb(var(--gb-bg-light-1));
+    border: 1px solid rgb(var(--gb-bg-light-3));
+    color: rgb(var(--gb-fg-medium));
+}
+
+.task-status-busy {
+    background: rgb(var(--gb-aqua-accent) / 0.15);
+    border: 1px solid rgb(var(--gb-aqua-accent) / 0.45);
+    color: rgb(var(--gb-aqua-accent));
+}
+
+.task-status-ready {
+    background: rgb(var(--gb-green-accent) / 0.15);
+    border: 1px solid rgb(var(--gb-green-accent) / 0.45);
+    color: rgb(var(--gb-green-accent));
+}
+
+.task-status-error {
+    background: rgb(var(--gb-red-accent) / 0.15);
+    border: 1px solid rgb(var(--gb-red-accent) / 0.45);
+    color: rgb(var(--gb-red-accent));
+}
+
+.task-detail-toggle {
+    align-self: flex-start;
+    margin-left: 32px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgb(var(--gb-fg-dark));
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    padding: 0;
+}
+
+.task-detail-toggle:hover {
+    color: rgb(var(--gb-fg-light));
+}
+
+.task-subprompt-pre {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgb(var(--gb-bg-light-2));
+    background: rgb(var(--gb-bg));
+    color: rgb(var(--gb-fg-light));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 220px;
+    overflow-y: auto;
+}

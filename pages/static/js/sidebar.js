@@ -1,6 +1,9 @@
 import {
     store,
     getActiveConversation,
+    isSubChat,
+    getVisibleConversations,
+    findSubChat,
     persistActiveConvId,
     persistSidebarViewMode,
     touchConversation,
@@ -72,12 +75,14 @@ export function saveConversations() {
 /** Picks the active chat after a load. Writes nothing back: the data just came from disk. */
 export function initConversations() {
     if (!Array.isArray(store.folders)) store.folders = [];
-    if (store.conversations.length === 0) {
+    const visible = getVisibleConversations();
+    if (visible.length === 0 && store.conversations.length === 0) {
         createNewChat();
         return;
     }
     if (!store.activeConvId || !store.conversations.some(c => c.id === store.activeConvId)) {
-        store.activeConvId = store.conversations[0].id;
+        const fallback = visible[0] || store.conversations[0];
+        store.activeConvId = fallback ? fallback.id : '';
     }
     persistActiveConvId();
 }
@@ -101,6 +106,56 @@ export function createNewChat(folderId) {
     syncProcessingUI();
     updateTokenCount();
     if (isPruneDrawerOpen()) renderPruneDrawer();
+}
+
+/**
+ * Creates (or re-opens) a hidden Sub-Chat linked to a parent chat's TASK item.
+ * Persists normally on disk but stays excluded from All Chats, sidebar, and search.
+ */
+export function createSubChat(parentConv, task, taskKey, megaTaskName, repoName) {
+    if (!parentConv || !parentConv.id || !task || !taskKey) return null;
+    const existing = findSubChat(parentConv.id, taskKey);
+    if (existing) {
+        switchToConversation(existing.id);
+        return existing;
+    }
+    closeChatsModal();
+    const now = Date.now();
+    const rand = Math.floor(Math.random() * 0xfffff).toString(16).padStart(5, '0');
+    const id = `conv_${now}_sub_${rand}`;
+    const conv = {
+        id,
+        title: task.task_name || 'Sub-task',
+        messages: [],
+        folderId: null,
+        updatedAt: now,
+        isSubChat: true,
+        isCustomName: true,
+        parentConvId: parentConv.id,
+        parentTitle: parentConv.title || 'Parent Chat',
+        megaTaskName: megaTaskName || '',
+        taskKey,
+        taskMeta: {
+            task_name: task.task_name || 'Sub-task',
+            sub_prompt: task.sub_prompt || '',
+            files: Array.isArray(task.files) ? task.files.slice() : [],
+            functions: Array.isArray(task.functions) ? task.functions.map(f => ({ path: f.path, names: Array.isArray(f.names) ? f.names.slice() : [] })) : [],
+            repository: typeof repoName === 'string' ? repoName : ''
+        },
+        subChatState: 'idle',
+        subChatError: '',
+        pendingContext: ''
+    };
+    store.conversations.unshift(conv);
+    store.activeConvId = id;
+    clearConversationUnread(id);
+    saveConversations();
+    renderSidebar();
+    renderChat();
+    syncProcessingUI();
+    updateTokenCount();
+    if (isPruneDrawerOpen()) renderPruneDrawer();
+    return conv;
 }
 
 export function setSidebarViewMode(mode) {
@@ -134,7 +189,7 @@ export function saveHistory(targetConv = null) {
     const target = (targetConv && targetConv.id) ? targetConv : getActiveConversation();
     if (!target) return;
     target.updatedAt = Date.now();
-    if (target.title === 'New Chat' && Array.isArray(target.messages) && target.messages.length > 0) {
+    if (!isSubChat(target) && target.title === 'New Chat' && Array.isArray(target.messages) && target.messages.length > 0) {
         const firstUser = target.messages.find(m => m.role === 'user');
         if (firstUser && typeof firstUser.content === 'string') {
             const sliced = firstUser.content.slice(0, 30);
@@ -150,12 +205,19 @@ export function saveHistory(targetConv = null) {
 }
 
 export function deleteConversation(id) {
-    abortConversationRuns(id);
-    clearConversationUnread(id);
-    deleteConversationOnBackend(id);
-    store.conversations = store.conversations.filter(c => c.id !== id);
-    if (store.activeConvId === id) {
-        store.activeConvId = store.conversations.length > 0 ? store.conversations[0].id : '';
+    const removedIds = new Set([id]);
+    store.conversations.forEach(c => {
+        if (isSubChat(c) && c.parentConvId === id) removedIds.add(c.id);
+    });
+    removedIds.forEach(rid => {
+        abortConversationRuns(rid);
+        clearConversationUnread(rid);
+        deleteConversationOnBackend(rid);
+    });
+    store.conversations = store.conversations.filter(c => !removedIds.has(c.id));
+    if (removedIds.has(store.activeConvId)) {
+        const visible = getVisibleConversations();
+        store.activeConvId = visible.length > 0 ? visible[0].id : '';
     }
     initConversations();
     saveConversations();
@@ -376,7 +438,7 @@ async function nameConversation(conv, modelId) {
  * as custom, so it is skipped now and on every later run.
  */
 function shouldAutoName(conv) {
-    if (!conv || conv.isCustomName || conv.isAutoNamed) return false;
+    if (!conv || isSubChat(conv) || conv.isCustomName || conv.isAutoNamed) return false;
     if (conv.title === 'New Chat') return true;
 
     const messages = Array.isArray(conv.messages) ? conv.messages : [];
@@ -1022,7 +1084,7 @@ function renderFolderTree(container, parentId = null, depth = 0) {
     const folders = getFolderChildren(parentId);
 
     folders.forEach(folder => {
-        const childConvs = store.conversations.filter(c => c.folderId === folder.id);
+        const childConvs = getVisibleConversations().filter(c => c.folderId === folder.id);
         const childFolders = getFolderChildren(folder.id);
         const totalItems = childConvs.length + childFolders.length;
 
@@ -1100,7 +1162,7 @@ function updateViewModeButtons() {
 }
 
 function sortedByRecency() {
-    return store.conversations.slice().sort((a, b) => getConvTimestamp(b) - getConvTimestamp(a));
+    return getVisibleConversations().sort((a, b) => getConvTimestamp(b) - getConvTimestamp(a));
 }
 
 function refreshIcons(root) {
@@ -1119,11 +1181,12 @@ function buildEmptyHint(text) {
 }
 
 function renderRecentChats(container) {
-    if (store.conversations.length === 0) {
+    const visible = sortedByRecency();
+    if (visible.length === 0) {
         container.appendChild(buildEmptyHint('No conversations yet'));
         return;
     }
-    sortedByRecency().forEach(conv => {
+    visible.forEach(conv => {
         container.appendChild(createConversationRow(conv, { showFolderBadge: true, inModal: true }));
     });
 }
@@ -1134,14 +1197,15 @@ function renderRecentChats(container) {
 
 /** The newest chats, plus the open chat and any running or unread background chats. */
 function compactConversations() {
+    const visible = getVisibleConversations();
     const recent = sortedByRecency().slice(0, SIDEBAR_RECENT_LIMIT);
     const included = new Set(recent.map(c => c.id));
     const active = getActiveConversation();
-    if (active && !included.has(active.id)) {
+    if (active && !isSubChat(active) && !included.has(active.id)) {
         recent.push(active);
         included.add(active.id);
     }
-    store.conversations.forEach(c => {
+    visible.forEach(c => {
         if (included.has(c.id)) return;
         if (isConversationProcessing(c.id) || isConversationUnread(c.id)) {
             recent.push(c);
@@ -1174,7 +1238,7 @@ function renderCompactSidebar() {
     if (rows.length === 0) convList.appendChild(buildEmptyHint('No conversations yet'));
     rows.forEach(conv => convList.appendChild(createConversationRow(conv, { showFolderBadge: true })));
 
-    const hidden = store.conversations.length - rows.length;
+    const hidden = getVisibleConversations().length - rows.length;
     if (hidden > 0) convList.appendChild(buildViewAllButton(hidden));
 
     convList.scrollTop = scrollTop;
@@ -1201,7 +1265,7 @@ function updateActiveRunsBadge() {
 }
 
 function updateChatCounts() {
-    const total = store.conversations.length;
+    const total = getVisibleConversations().length;
     const folders = Array.isArray(store.folders) ? store.folders.length : 0;
     const badge = document.getElementById('chats-total-badge');
     if (badge) badge.textContent = total.toLocaleString();
@@ -1239,11 +1303,12 @@ function renderChatsBrowser() {
     } else {
         const folderIds = new Set(store.folders.map(f => f.id));
         renderFolderTree(container, null, 0);
+        const visible = getVisibleConversations();
         // Conversations with no folder, or a dangling folderId, render at root.
-        store.conversations
+        visible
             .filter(c => !c.folderId || !folderIds.has(c.folderId))
             .forEach(conv => container.appendChild(createConversationRow(conv, { inModal: true })));
-        if (store.conversations.length === 0 && store.folders.length === 0) {
+        if (visible.length === 0 && store.folders.length === 0) {
             container.appendChild(buildEmptyHint('No conversations yet'));
         }
     }

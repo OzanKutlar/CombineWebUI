@@ -93,7 +93,7 @@ function getSearchableMessageText(msg, includeScaffolding, includeThinking) {
 
 function runTitleSearch(parsedQuery) {
     const results = [];
-    const convs = store.conversations || [];
+    const convs = (store.conversations || []).filter(c => !c || c.isSubChat !== true);
 
     convs.forEach(c => {
         const title = c.title || 'Untitled';
@@ -112,7 +112,7 @@ function runTitleSearch(parsedQuery) {
 
 function runDeepContentSearch(parsedQuery) {
     const results = [];
-    const convs = store.conversations.slice(0, MAX_DEEP_CONVS);
+    const convs = (store.conversations || []).filter(c => !c || c.isSubChat !== true).slice(0, MAX_DEEP_CONVS);
 
     convs.forEach(c => {
         const title = c.title || 'Untitled';

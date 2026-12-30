@@ -201,8 +201,9 @@ function buildParseAgainButton(msg, closeMenu) {
         
         delete msg.executionInfo;
         handleExecutionPayload(msg, active.messages);
-        // Dropping the cache makes the next render re-read SELECT payloads once.
+        // Dropping the caches makes the next render re-read SELECT and TASK payloads once.
         delete msg.selectInfo;
+        delete msg.taskInfo;
         
         saveHistory();
         renderChat(true);

@@ -1,4 +1,4 @@
-import { store } from './storage.js';
+import { store, isSubChat } from './storage.js';
 import { MAX_FOLDER_DEPTH, AUTO_FOLDER_MAX_CHATS } from './config.js';
 
 export const AUTO_FOLDER_SYSTEM_PROMPT = `You are an intelligent organization assistant. Your task is to organize unsorted conversations into folders based on existing folder hierarchy, naming conventions, and conversation topics.
@@ -50,7 +50,7 @@ export function buildUnsortedChats(folders, conversations) {
     const unsorted = [];
 
     (conversations || []).forEach((conv) => {
-        if (!isNamedConversation(conv)) return;
+        if (isSubChat(conv) || !isNamedConversation(conv)) return;
         if (!conv.folderId || !folderIdSet.has(conv.folderId)) {
             unsorted.push({
                 id: conv.id,
@@ -71,7 +71,7 @@ export function buildFolderSnapshot(folders, conversations, parentId = null, dep
 
     return currentFolders.map(f => {
         const insideChats = (conversations || [])
-            .filter(c => c.folderId === f.id)
+            .filter(c => !isSubChat(c) && c.folderId === f.id)
             .map(c => c.title);
 
         return {

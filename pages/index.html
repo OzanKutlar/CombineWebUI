@@ -117,7 +117,11 @@
         <header class="bg-gb-bg border-b border-gb-bgLight2 px-6 py-4 flex flex-col sm:flex-row justify-between items-start sm:items-center shrink-0 z-10 shadow-sm gap-4">
             <div class="flex items-center gap-3 font-bold text-gb-fgLightest text-lg min-w-0 max-w-md">
                 <img src="/static/icons/logo.svg" alt="App Logo" class="w-7 h-7 rounded-md object-contain shrink-0 shadow-sm">
+                <button id="subchat-back-btn" type="button" class="hidden subchat-back-btn shrink-0" title="Back to parent chat">
+                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i><span>Parent</span>
+                </button>
                 <span id="header-chat-title" class="truncate text-base sm:text-lg font-bold" title="Current Chat">CombineWebUI</span>
+                <span id="subchat-badge" class="hidden subchat-badge shrink-0">Sub-chat</span>
             </div>
             <div class="flex items-center gap-4 sm:gap-6 w-full sm:w-auto justify-between sm:justify-end flex-wrap sm:flex-nowrap">
                 <div class="flex items-center gap-2 self-end mb-0.5">

@@ -5,10 +5,11 @@
  */
 import { AGENT_STATE_EVENT, AGENT_TASK_EVENT, STORAGE_KEY_AGENT_AUTOSEND } from './config.js';
 import { stageOrAppendContext } from './composerView.js';
-import { handleSend } from './chat.js';
+import { clearStaged } from './composer.js';
+import { handleSend, renderChat } from './chat.js';
 import { isConversationProcessing } from './activeRuns.js';
-import { getActiveConversation, store } from './storage.js';
-import { createNewChat } from './sidebar.js';
+import { getActiveConversation, findSubChat, saveConversationToBackend, store } from './storage.js';
+import { createNewChat, createSubChat, switchToConversation } from './sidebar.js';
 
 const state = {
     enabled: false,
@@ -19,6 +20,9 @@ const state = {
     cardTypeByTaskId: new Map(),
     handledSelectTasks: new Set(),
     handledBootstrapTasks: new Set(),
+    handledTaskPromptTasks: new Set(),
+    subChatIdByTaskId: new Map(),
+    taskIdBySubChatId: new Map(),
     bootstrapTaskId: null,
     selectedBootstrapAgentId: '',
     bootstrapOptions: {
@@ -27,6 +31,7 @@ const state = {
         function_map: false,
         prune: false,
         diff: false,
+        divide: false,
     },
 };
 
@@ -300,6 +305,72 @@ function handleCompletedBootstrapTask(task) {
     if (res.ok) focusPromptInput();
 }
 
+/**
+ * Stages a completed sub-chat context into the composer. Clears any prior
+ * staged payload so the sub-chat starts with only its own prompt and files.
+ */
+export function applyPendingSubChatContext(subChat) {
+    if (!subChat || typeof subChat.pendingContext !== 'string' || !subChat.pendingContext.trim()) return false;
+    const content = subChat.pendingContext;
+    const fallbackPrompt = (subChat.taskMeta && typeof subChat.taskMeta.sub_prompt === 'string')
+        ? subChat.taskMeta.sub_prompt
+        : '';
+    clearStaged();
+    const input = el('prompt-input');
+    if (input) input.value = '';
+    const res = stageOrAppendContext(content);
+    if (input && !input.value.trim() && fallbackPrompt) {
+        input.value = fallbackPrompt;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    subChat.pendingContext = '';
+    subChat.subChatState = res.ok ? 'ready' : 'no-agent';
+    saveConversationToBackend(subChat);
+    focusPromptInput();
+    return res.ok;
+}
+
+function handleTaskPromptUpdate(task) {
+    if (!task || task.type !== 'task_prompt') return;
+    const subChatId = state.subChatIdByTaskId.get(task.id);
+    if (!subChatId) return;
+    const subChat = store.conversations.find(c => c.id === subChatId);
+    if (!subChat) return;
+
+    if (task.status === 'completed') {
+        if (state.handledTaskPromptTasks.has(task.id)) return;
+        state.handledTaskPromptTasks.add(task.id);
+        const content = typeof task.content === 'string' ? task.content : '';
+        if (!content.trim()) {
+            subChat.subChatState = 'error';
+            subChat.subChatError = 'Agent returned an empty sub-task prompt.';
+            saveConversationToBackend(subChat);
+            if (store.activeConvId === subChat.id) renderChat(true);
+            return;
+        }
+        subChat.pendingContext = content;
+        subChat.subChatError = '';
+        subChat.subChatFilesCount = (task.summary && typeof task.summary.files_count === 'number')
+            ? task.summary.files_count
+            : null;
+        subChat.subChatState = 'ready';
+        if (store.activeConvId === subChat.id) {
+            applyPendingSubChatContext(subChat);
+            renderChat(true);
+        } else {
+            saveConversationToBackend(subChat);
+        }
+        return;
+    }
+
+    if (task.status === 'error' || task.status === 'cancelled') {
+        subChat.subChatState = 'error';
+        subChat.subChatError = task.error || task.message || 'Agent failed to prepare sub-chat files.';
+        saveConversationToBackend(subChat);
+        if (store.activeConvId === subChat.id) renderChat(true);
+    }
+}
+
 export function handleAgentTaskUpdate(task) {
     if (!task || typeof task !== 'object' || !task.id) return;
     state.tasksById.set(task.id, task);
@@ -307,6 +378,8 @@ export function handleAgentTaskUpdate(task) {
         handleCompletedSelectTask(task);
     } else if (task.type === 'bootstrap' && task.status === 'completed') {
         handleCompletedBootstrapTask(task);
+    } else if (task.type === 'task_prompt') {
+        handleTaskPromptUpdate(task);
     }
     window.dispatchEvent(new CustomEvent(AGENT_TASK_EVENT, { detail: task }));
 }
@@ -512,7 +585,118 @@ function effectiveBootstrapOptions(agent, override) {
         function_map: Boolean(base.function_map),
         prune: Boolean(base.prune),
         diff: Boolean(base.diff),
+        divide: Boolean(base.divide),
     };
+}
+
+export function getSubChatStatus(subChat) {
+    if (!subChat) return 'none';
+    const taskId = state.taskIdBySubChatId.get(subChat.id);
+    const task = taskId ? state.tasksById.get(taskId) : null;
+    if (task && (task.status === 'pending' || task.status === 'running')) return 'loading';
+    return subChat.subChatState || 'idle';
+}
+
+async function dispatchSubChatTaskPrompt(agent, subChat) {
+    if (!agent || !agent.id || !subChat || !subChat.taskMeta) return;
+    const opts = effectiveBootstrapOptions(agent, null);
+    opts.divide = false;
+    subChat.subChatState = 'loading';
+    subChat.subChatError = '';
+    saveConversationToBackend(subChat);
+    if (store.activeConvId === subChat.id) renderChat(true);
+
+    try {
+        const res = await fetch(`/v1/agents/${encodeURIComponent(agent.id)}/tasks`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                type: 'task_prompt',
+                payload: {
+                    task_name: subChat.taskMeta.task_name || subChat.title,
+                    sub_prompt: subChat.taskMeta.sub_prompt || '',
+                    files: Array.isArray(subChat.taskMeta.files) ? subChat.taskMeta.files : [],
+                    functions: Array.isArray(subChat.taskMeta.functions) ? subChat.taskMeta.functions : [],
+                    repository: subChat.taskMeta.repository || agent.repo_name || ''
+                },
+                raw: '',
+                options: opts
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(data.message || `HTTP ${res.status}`);
+        }
+        if (data.task && data.task.id) {
+            state.tasksById.set(data.task.id, data.task);
+            state.subChatIdByTaskId.set(data.task.id, subChat.id);
+            state.taskIdBySubChatId.set(subChat.id, data.task.id);
+            window.dispatchEvent(new CustomEvent(AGENT_TASK_EVENT, { detail: data.task }));
+        }
+    } catch (err) {
+        console.error('Failed to dispatch task_prompt to agent', err);
+        subChat.subChatState = 'error';
+        subChat.subChatError = (err && err.message) ? err.message : 'Failed to reach agent.';
+        saveConversationToBackend(subChat);
+        if (store.activeConvId === subChat.id) renderChat(true);
+    }
+}
+
+export function retrySubChatFetch(subChat) {
+    if (!subChat || !subChat.taskMeta) return;
+    const repoName = subChat.taskMeta.repository || '';
+    const target = resolveAgentTarget(repoName);
+    const agent = target.agent || (target.candidates.length > 0 ? target.candidates[0] : null);
+    if (!agent) {
+        subChat.subChatState = 'no-agent';
+        subChat.subChatError = '';
+        const input = el('prompt-input');
+        if (input && !input.value.trim() && subChat.taskMeta.sub_prompt) {
+            input.value = subChat.taskMeta.sub_prompt;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        saveConversationToBackend(subChat);
+        if (store.activeConvId === subChat.id) renderChat(true);
+        return;
+    }
+    dispatchSubChatTaskPrompt(agent, subChat);
+}
+
+export function openOrCreateTaskSubChat({ parentConv, task, taskKey, megaTaskName, repoName, anchorEl }) {
+    if (!parentConv || !task || !taskKey) return;
+    const existing = findSubChat(parentConv.id, taskKey);
+    if (existing) {
+        switchToConversation(existing.id);
+        return;
+    }
+
+    const launch = (agent) => {
+        const subChat = createSubChat(parentConv, task, taskKey, megaTaskName, repoName || (agent && agent.repo_name) || '');
+        if (!subChat) return;
+        if (agent) {
+            dispatchSubChatTaskPrompt(agent, subChat);
+            return;
+        }
+        subChat.subChatState = 'no-agent';
+        saveConversationToBackend(subChat);
+        const input = el('prompt-input');
+        if (input && task.sub_prompt) {
+            clearStaged();
+            input.value = task.sub_prompt;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.focus();
+        }
+        renderChat(true);
+    };
+
+    const target = resolveAgentTarget(repoName || '');
+    if (target.agent) {
+        launch(target.agent);
+    } else if (target.candidates.length > 1 && anchorEl) {
+        openRepoPicker(anchorEl, target.candidates, launch);
+    } else {
+        launch(target.candidates[0] || null);
+    }
 }
 
 export async function requestRepoBootstrap(agent, options, cfg) {
@@ -635,6 +819,7 @@ export function createRepoChatGeneratorElement() {
             { key: 'function_map', label: 'Function Map', title: 'Include AST function/class signatures (slower on large repos)', val: eff.function_map },
             { key: 'prune', label: 'Prune', title: 'Include context pruning instructions', val: eff.prune },
             { key: 'diff', label: 'Git/TFS Diff', title: 'Include current uncommitted diff', val: eff.diff },
+            { key: 'divide', label: 'Divide Tasks', title: 'Plan and split a large request into a TASK payload for Sub-Chats', val: eff.divide },
         ];
         defs.forEach(def => {
             optsRow.appendChild(buildBootstrapChip(def.label, def.title, def.val, (next) => {

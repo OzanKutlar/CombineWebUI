@@ -147,6 +147,21 @@ export const store = {
     activeTokenLimit: DEFAULT_TOKEN_LIMIT
 };
 
+export function isSubChat(conv) {
+    return Boolean(conv && conv.isSubChat === true);
+}
+
+export function getVisibleConversations() {
+    return store.conversations.filter(c => !isSubChat(c));
+}
+
+export function findSubChat(parentConvId, taskKey) {
+    if (!parentConvId || !taskKey) return null;
+    return store.conversations.find(
+        c => isSubChat(c) && c.parentConvId === parentConvId && c.taskKey === taskKey
+    ) || null;
+}
+
 export function getActiveConversation() {
     return store.conversations.find(c => c.id === store.activeConvId) || null;
 }

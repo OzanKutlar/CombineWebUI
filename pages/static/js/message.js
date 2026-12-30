@@ -1,4 +1,4 @@
-import { store, getActiveConversation } from './storage.js';
+import { store, getActiveConversation, findSubChat } from './storage.js';
 import { countTokens, updateTokenCount } from './tokens.js';
 import { setModelSourceActive, invalidateFileIndex, setPruneState, DEFAULT_MANUAL_REASON, fileBlockKey } from './pruneManual.js';
 import { openPruneDrawer } from './pruneDrawer.js';
@@ -6,7 +6,7 @@ import { createModelAvatar, deriveShortName } from './avatar.js';
 import { migrateLegacyThinking, escapeThinkingTags, getInlineTags } from './reasoning.js';
 import { parseCombineCopyPrompt } from './promptParser.js';
 import { saveHistory } from './sidebar.js';
-import { MAX_CONCURRENT_RUNS, isConversationProcessing, canRunAtSlot, getActiveRunCount } from './activeRuns.js';
+import { MAX_CONCURRENT_RUNS, isConversationProcessing, canRunAtSlot, getActiveRunCount, isConversationUnread } from './activeRuns.js';
 import { renderChat, addModelResponse, syncProcessingUI } from './chat.js';
 import { openModelModal } from './models.js';
 import {
@@ -21,11 +21,12 @@ import {
 import { switchBranch } from './branchOps.js';
 import { createActionBar, copyTextToClipboard } from './messageActions.js';
 import { extractAllExecutionPayloads, stripExecutionBlocks } from './execution.js';
-import { OPEN_REHAB_EXECUTION_EVENT } from './config.js';
+import { OPEN_REHAB_EXECUTION_EVENT, AGENT_TASK_EVENT } from './config.js';
 import { findSessionForExecution } from './rehabStore.js';
 import { extractAllPrunePayloads, handlePrunePayload, getPruneTargets } from './prune.js';
 import { getSelectItems } from './selectPayload.js';
-import { buildSelectAgentButton, buildExecutionAgentButton } from './agentMode.js';
+import { getTaskItems } from './taskPayload.js';
+import { buildSelectAgentButton, buildExecutionAgentButton, openOrCreateTaskSubChat, getSubChatStatus } from './agentMode.js';
 import { enhanceCodeBlocks } from './codeblock.js';
 import { getPendingSummary, countPendingAt, requestPruneCommit, formatCountdown } from './pruneCache.js';
 import { sanitizeStats, timingLabel, timingDetail } from './timing.js';
@@ -514,6 +515,15 @@ function renderAssistantMessage(content, msg, msgIndex) {
         });
     });
 
+    getTaskItems(msg).forEach(item => {
+        regions.push({
+            type: 'task',
+            start: item.start,
+            end: item.end,
+            item
+        });
+    });
+
     regions.sort((a, b) => a.start - b.start);
 
     if (regions.length === 0) {
@@ -565,6 +575,13 @@ function renderAssistantMessage(content, msg, msgIndex) {
             const activeConv = getActiveConversation();
             content.appendChild(createSelectCard(region.item, displayContent.slice(region.start, region.end), {
                 convId: activeConv ? activeConv.id : '',
+                msgIndex,
+                start: region.start
+            }));
+        } else if (region.type === 'task') {
+            const activeConv = getActiveConversation();
+            content.appendChild(createTaskCard(region.item, displayContent.slice(region.start, region.end), {
+                conv: activeConv,
                 msgIndex,
                 start: region.start
             }));
@@ -961,6 +978,226 @@ function createSelectCard(item, rawBlock, selectCtx) {
         empty.textContent = 'This request did not name any files, symbols or searches.';
         card.appendChild(empty);
     }
+    return card;
+}
+
+function buildTaskStatusChip(subChat) {
+    if (!subChat) return null;
+    const chip = document.createElement('span');
+    if (isConversationProcessing(subChat.id)) {
+        chip.className = 'task-status-chip task-status-busy';
+        chip.textContent = 'Running';
+        return chip;
+    }
+    const status = getSubChatStatus(subChat);
+    if (status === 'loading') {
+        chip.className = 'task-status-chip task-status-busy';
+        chip.textContent = 'Loading files…';
+        return chip;
+    }
+    if (status === 'error') {
+        chip.className = 'task-status-chip task-status-error';
+        chip.textContent = 'Fetch error';
+        return chip;
+    }
+    if (isConversationUnread(subChat.id)) {
+        chip.className = 'task-status-chip task-status-ready';
+        chip.textContent = 'New reply';
+        return chip;
+    }
+    const count = Array.isArray(subChat.messages) ? subChat.messages.length : 0;
+    chip.className = 'task-status-chip task-status-open';
+    chip.textContent = count > 0 ? `${count} msg${count === 1 ? '' : 's'}` : 'Open';
+    return chip;
+}
+
+function buildTaskRow(task, idx, item, taskCtx, updateProgress) {
+    const row = document.createElement('div');
+    row.className = 'task-card-row';
+
+    const parentConv = taskCtx && taskCtx.conv;
+    const taskKey = taskCtx ? `${taskCtx.msgIndex}:${taskCtx.start}:${idx}` : `0:0:${idx}`;
+
+    const top = document.createElement('div');
+    top.className = 'flex items-start justify-between gap-3';
+
+    const left = document.createElement('div');
+    left.className = 'flex items-start gap-2.5 min-w-0 flex-1';
+
+    const num = document.createElement('span');
+    num.className = 'task-card-index';
+    num.textContent = String(idx + 1);
+    left.appendChild(num);
+
+    const meta = document.createElement('div');
+    meta.className = 'flex flex-col gap-1 min-w-0 flex-1';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'flex items-center gap-2 flex-wrap';
+    titleRow.appendChild(selectTextSpan(task.task_name || `Task ${idx + 1}`, 'text-sm font-bold text-gb-fgLightest'));
+
+    const chipHost = document.createElement('span');
+    chipHost.className = 'inline-flex items-center';
+    titleRow.appendChild(chipHost);
+    meta.appendChild(titleRow);
+
+    const filesCount = Array.isArray(task.files) ? task.files.length : 0;
+    const fnCount = Array.isArray(task.functions) ? task.functions.length : 0;
+    const summaryParts = [];
+    if (filesCount > 0) summaryParts.push(selectPlural(filesCount, 'file', 'files'));
+    if (fnCount > 0) summaryParts.push(selectPlural(fnCount, 'partial file', 'partial files'));
+    if (summaryParts.length > 0) {
+        meta.appendChild(selectTextSpan(summaryParts.join(' · '), 'text-[11px] font-mono text-gb-fgDark'));
+    }
+    left.appendChild(meta);
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'task-open-btn shrink-0';
+
+    const paint = () => {
+        const subChat = parentConv ? findSubChat(parentConv.id, taskKey) : null;
+        chipHost.innerHTML = '';
+        const chip = buildTaskStatusChip(subChat);
+        if (chip) chipHost.appendChild(chip);
+        const isOpen = Boolean(subChat);
+        const isLoading = subChat && getSubChatStatus(subChat) === 'loading';
+        openBtn.innerHTML = `<i data-lucide="${isLoading ? 'loader-2' : (isOpen ? 'arrow-up-right' : 'message-square-plus')}" class="w-3.5 h-3.5${isLoading ? ' animate-spin' : ''}"></i><span></span>`;
+        openBtn.querySelector('span').textContent = isOpen ? 'Open Sub-Chat' : 'Start Sub-Chat';
+        openBtn.title = isOpen
+            ? 'Resume this hidden Sub-Chat'
+            : 'Open a hidden Sub-Chat and load its prompt + files via Agent Mode';
+        openBtn.classList.toggle('task-open-btn-active', isOpen);
+        lucide.createIcons({ root: openBtn });
+        if (updateProgress) updateProgress();
+    };
+
+    openBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (!parentConv) return;
+        openOrCreateTaskSubChat({
+            parentConv,
+            task,
+            taskKey,
+            megaTaskName: item.mega_task_name || '',
+            repoName: item.repository || '',
+            anchorEl: openBtn
+        });
+        paint();
+    };
+
+    const onTaskEvent = () => {
+        if (!row.isConnected) {
+            window.removeEventListener(AGENT_TASK_EVENT, onTaskEvent);
+            return;
+        }
+        paint();
+    };
+    window.addEventListener(AGENT_TASK_EVENT, onTaskEvent);
+
+    top.append(left, openBtn);
+    row.appendChild(top);
+
+    if (task.sub_prompt || filesCount > 0 || fnCount > 0) {
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'task-detail-toggle';
+        toggleBtn.innerHTML = '<span>Details</span><i data-lucide="chevron-down" class="w-3.5 h-3.5 transition-transform"></i>';
+
+        const detail = document.createElement('div');
+        detail.className = 'hidden flex-col gap-2 mt-2 pl-7 text-xs';
+
+        if (task.sub_prompt) {
+            const promptPre = document.createElement('pre');
+            promptPre.className = 'task-subprompt-pre';
+            promptPre.textContent = task.sub_prompt;
+            detail.appendChild(promptPre);
+        }
+
+        if (filesCount > 0 || fnCount > 0) {
+            const fileList = document.createElement('div');
+            fileList.className = 'flex flex-col gap-1';
+            (task.files || []).forEach(p => fileList.appendChild(selectTextSpan(p, 'text-[11px] font-mono text-gb-aquaAccent truncate')));
+            (task.functions || []).forEach(f => {
+                const names = Array.isArray(f.names) ? f.names.join(', ') : '';
+                fileList.appendChild(selectTextSpan(`${f.path} (${names})`, 'text-[11px] font-mono text-gb-purpleAccent truncate'));
+            });
+            detail.appendChild(fileList);
+        }
+
+        toggleBtn.onclick = () => {
+            const hidden = detail.classList.contains('hidden');
+            detail.classList.toggle('hidden', !hidden);
+            detail.classList.toggle('flex', hidden);
+            const icon = toggleBtn.querySelector('i');
+            if (icon) icon.classList.toggle('rotate-180', hidden);
+        };
+        row.append(toggleBtn, detail);
+    }
+
+    paint();
+    return row;
+}
+
+/**
+ * Card for a TASK (orchestration / task division) payload. Each sub-task
+ * opens an isolated Sub-Chat hidden from the All Chats list and sidebar.
+ */
+function createTaskCard(item, rawBlock, taskCtx) {
+    const tasks = Array.isArray(item && item.tasks) ? item.tasks : [];
+    const card = document.createElement('div');
+    card.className = 'mt-2 mb-2 bg-gb-bgDarkest border border-gb-bgLight2 rounded-lg overflow-hidden shadow-sm not-prose';
+
+    const header = document.createElement('div');
+    header.className = 'p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gb-bgLight2';
+
+    const infoDiv = document.createElement('div');
+    infoDiv.className = 'flex items-center gap-3 min-w-0';
+    infoDiv.innerHTML = '<div class="p-2 bg-gb-bgLight1 rounded-md border border-gb-bgLight3 shrink-0"><i data-lucide="list-tree" class="w-5 h-5 text-gb-purpleAccent"></i></div>';
+
+    const textCol = document.createElement('div');
+    textCol.className = 'flex flex-col min-w-0';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'flex items-center gap-2 flex-wrap';
+    titleRow.appendChild(selectTextSpan(`Task Division · ${item.mega_task_name || 'Unnamed Task'}`, 'text-sm font-bold text-gb-fgLightest'));
+    if (item && typeof item.repository === 'string' && item.repository.trim()) {
+        const badge = document.createElement('span');
+        badge.className = 'prune-badge prune-badge-repo';
+        badge.textContent = item.repository.trim();
+        titleRow.appendChild(badge);
+    }
+    textCol.appendChild(titleRow);
+
+    const subtitle = document.createElement('span');
+    subtitle.className = 'text-xs font-mono text-gb-fgDark';
+    textCol.appendChild(subtitle);
+    infoDiv.appendChild(textCol);
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'flex items-center gap-2 shrink-0 flex-wrap';
+    actionsRow.appendChild(buildCopyPayloadButton(rawBlock));
+
+    header.append(infoDiv, actionsRow);
+    card.appendChild(header);
+
+    const updateProgress = () => {
+        const parentConv = taskCtx && taskCtx.conv;
+        let opened = 0;
+        if (parentConv) {
+            tasks.forEach((_, idx) => {
+                if (findSubChat(parentConv.id, `${taskCtx.msgIndex}:${taskCtx.start}:${idx}`)) opened++;
+            });
+        }
+        subtitle.textContent = opened > 0
+            ? `${selectPlural(tasks.length, 'sub-task', 'sub-tasks')} · ${opened}/${tasks.length} opened`
+            : selectPlural(tasks.length, 'sub-task', 'sub-tasks');
+    };
+
+    const list = document.createElement('div');
+    list.className = 'flex flex-col divide-y divide-gb-bgLight2';
+    tasks.forEach((task, idx) => list.appendChild(buildTaskRow(task, idx, item, taskCtx, updateProgress)));
+    card.appendChild(list);
+    updateProgress();
     return card;
 }
 
