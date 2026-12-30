@@ -3261,6 +3261,10 @@ body {
     background: rgb(var(--gb-bg));
 }
 
+.repo-gen-empty-shell {
+    min-width: 0;
+}
+
 .repo-gen-card {
     width: 100%;
     max-width: 560px;
@@ -3275,6 +3279,25 @@ body {
     box-shadow: var(--gb-shadow-md);
     font-family: inherit;
     text-align: left;
+}
+
+.repo-gen-inline {
+    width: 100%;
+    max-width: 560px;
+    display: flex;
+    flex-direction: column;
+    padding: 8px 4px;
+    margin: 0 auto;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: rgb(var(--gb-fg-light));
+    font-family: inherit;
+    text-align: left;
+}
+
+.repo-gen-reveal {
+    animation: repoGenReveal 0.38s cubic-bezier(0.22, 1, 0.36, 1) var(--rg-delay, 0ms) both;
 }
 
 .repo-gen-hidden {
@@ -3304,6 +3327,7 @@ body {
     height: 18px;
     color: rgb(var(--gb-green-accent));
     flex-shrink: 0;
+    animation: repoGenIconPop 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) 80ms both;
 }
 
 .repo-gen-connected-badge {
@@ -3332,6 +3356,7 @@ body {
     border-radius: 9999px;
     border: 1.25px solid rgb(var(--gb-aqua-accent));
     flex-shrink: 0;
+    animation: repoGenBadgePulse 2.4s ease-in-out infinite;
 }
 
 .repo-gen-connected-check svg,
@@ -3413,6 +3438,7 @@ body {
     height: 16px;
     color: rgb(var(--gb-fg-light));
     pointer-events: none;
+    transition: color 0.18s ease, transform 0.18s ease;
 }
 
 .repo-gen-select-icon svg,
@@ -3431,6 +3457,18 @@ body {
     height: 15px;
     color: rgb(var(--gb-fg-medium));
     pointer-events: none;
+    transition: color 0.18s ease, transform 0.18s ease;
+}
+
+.repo-gen-select-wrap:hover .repo-gen-select-chevron,
+.repo-gen-select-wrap:focus-within .repo-gen-select-chevron {
+    color: rgb(var(--gb-fg-lightest));
+    transform: translateY(1px);
+}
+
+.repo-gen-select-wrap:focus-within .repo-gen-select-icon {
+    color: rgb(var(--gb-green-accent));
+    transform: scale(1.06);
 }
 
 .repo-gen-select-chevron svg,
@@ -3493,6 +3531,7 @@ body {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 12px;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    animation: repoGenSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .repo-gen-text-input:focus,
@@ -3589,13 +3628,18 @@ body {
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
-    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.14s ease;
 }
 
 .repo-gen-opt:hover {
     border-color: rgb(var(--gb-bg-light-3));
     background: rgb(var(--gb-bg-light-1) / 0.78);
     color: rgb(var(--gb-fg-lightest));
+    transform: translateY(-1px);
+}
+
+.repo-gen-opt:active {
+    transform: scale(0.97);
 }
 
 .repo-gen-opt:focus-visible {
@@ -3623,6 +3667,7 @@ body {
     background: rgb(var(--gb-fg-light));
     flex-shrink: 0;
     opacity: 0.92;
+    transition: transform 0.18s ease, opacity 0.18s ease;
 }
 
 .repo-gen-opt-check {
@@ -3635,6 +3680,11 @@ body {
     border: 1.25px solid rgb(var(--gb-green-accent));
     color: rgb(var(--gb-green-accent));
     flex-shrink: 0;
+}
+
+.repo-gen-opt-pop .repo-gen-opt-check,
+.repo-gen-opt-pop .repo-gen-opt-dot {
+    animation: repoGenCheckPop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
 .repo-gen-opt-check svg,
@@ -3654,9 +3704,19 @@ body {
 }
 
 .repo-gen-footer-meta {
+    display: inline-block;
     font-size: 12.5px;
     color: rgb(var(--gb-fg-medium));
     line-height: 1.3;
+    transition: color 0.2s ease;
+}
+
+.repo-gen-count-bump {
+    animation: repoGenCountBump 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.repo-gen-meta-flash {
+    animation: repoGenMetaFade 0.3s ease-out;
 }
 
 .repo-gen-footer-meta[data-state="busy"] {
@@ -3672,6 +3732,8 @@ body {
 }
 
 .repo-gen-fetch-btn {
+    position: relative;
+    overflow: hidden;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -3690,7 +3752,7 @@ body {
     flex-shrink: 0;
     cursor: pointer;
     box-shadow: inset 0 1px 0 rgb(var(--gb-fg-lightest) / 0.22);
-    transition: filter 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
+    transition: filter 0.16s ease, border-color 0.16s ease, box-shadow 0.18s ease, transform 0.14s ease, opacity 0.18s ease;
 }
 
 .repo-gen-fetch-btn-full {
@@ -3700,10 +3762,27 @@ body {
     font-size: 14px;
 }
 
+.repo-gen-fetch-btn-full::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -120%;
+    width: 70%;
+    height: 100%;
+    background: linear-gradient(105deg, transparent 20%, rgb(var(--gb-fg-lightest) / 0.28) 50%, transparent 80%);
+    pointer-events: none;
+    transition: left 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.repo-gen-fetch-btn-full:hover:not(:disabled)::after {
+    left: 140%;
+}
+
 .repo-gen-fetch-btn:hover:not(:disabled) {
     filter: brightness(1.07);
     border-color: rgb(var(--gb-green-accent));
-    box-shadow: inset 0 1px 0 rgb(var(--gb-fg-lightest) / 0.28), 0 2px 10px rgb(var(--gb-green-accent) / 0.2);
+    box-shadow: inset 0 1px 0 rgb(var(--gb-fg-lightest) / 0.28), 0 4px 16px rgb(var(--gb-green-accent) / 0.26);
+    transform: translateY(-1px);
 }
 
 .repo-gen-fetch-btn:focus-visible {
@@ -3717,11 +3796,16 @@ body {
 
 .repo-gen-fetch-btn:disabled {
     cursor: wait;
-    opacity: 0.72;
+    opacity: 0.78;
+    animation: repoGenBusyPulse 1.5s ease-in-out infinite;
 }
 
 .repo-gen-status-wrap {
     margin-bottom: 10px;
+}
+
+.repo-gen-status-wrap:not(.repo-gen-hidden) {
+    animation: repoGenSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .repo-gen-status {
@@ -3801,15 +3885,122 @@ body {
     }
 }
 
+@keyframes repoGenReveal {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes repoGenIconPop {
+    from {
+        opacity: 0;
+        transform: scale(0.75) rotate(-8deg);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1) rotate(0deg);
+    }
+}
+
+@keyframes repoGenBadgePulse {
+    0% {
+        box-shadow: 0 0 0 0 rgb(var(--gb-aqua-accent) / 0.42);
+    }
+    70% {
+        box-shadow: 0 0 0 5px rgb(var(--gb-aqua-accent) / 0);
+    }
+    100% {
+        box-shadow: 0 0 0 0 rgb(var(--gb-aqua-accent) / 0);
+    }
+}
+
+@keyframes repoGenSlideIn {
+    from {
+        opacity: 0;
+        transform: translateY(-6px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes repoGenCheckPop {
+    0% {
+        transform: scale(0.55);
+    }
+    60% {
+        transform: scale(1.16);
+    }
+    100% {
+        transform: scale(1);
+    }
+}
+
+@keyframes repoGenCountBump {
+    0% {
+        transform: scale(1);
+        color: rgb(var(--gb-fg-medium));
+    }
+    45% {
+        transform: scale(1.06);
+        color: rgb(var(--gb-fg-lightest));
+    }
+    100% {
+        transform: scale(1);
+        color: rgb(var(--gb-fg-medium));
+    }
+}
+
+@keyframes repoGenMetaFade {
+    from {
+        opacity: 0.35;
+        transform: translateY(2px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@keyframes repoGenBusyPulse {
+    0%, 100% {
+        opacity: 0.78;
+    }
+    50% {
+        opacity: 0.94;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .repo-gen-select,
+    .repo-gen-select-icon,
+    .repo-gen-select-chevron,
     .repo-gen-text-input,
     .repo-gen-new-branch-btn,
+    .repo-gen-footer-meta,
     .repo-gen-fetch-btn,
-    .repo-gen-opt {
+    .repo-gen-fetch-btn-full::after,
+    .repo-gen-opt,
+    .repo-gen-opt-dot {
         transition: none !important;
     }
 
+    .repo-gen-reveal,
+    .repo-gen-head-icon,
+    .repo-gen-connected-check,
+    .repo-gen-text-input,
+    .repo-gen-opt-pop .repo-gen-opt-check,
+    .repo-gen-opt-pop .repo-gen-opt-dot,
+    .repo-gen-count-bump,
+    .repo-gen-meta-flash,
+    .repo-gen-fetch-btn:disabled,
+    .repo-gen-status-wrap:not(.repo-gen-hidden),
     .repo-gen-status-busy .repo-gen-status-dot {
         animation: none !important;
     }

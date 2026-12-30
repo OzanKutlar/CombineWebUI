@@ -1273,10 +1273,32 @@ function buildSelectField(cfg) {
     return { field, select };
 }
 
-function buildBootstrapChip(label, title, active, onToggle) {
+function applyStagger(node, delayMs) {
+    node.classList.add('repo-gen-reveal');
+    node.style.setProperty('--rg-delay', `${delayMs}ms`);
+    return node;
+}
+
+function triggerAnimationClass(node, className) {
+    if (!node) return;
+    node.classList.remove(className);
+    void node.offsetWidth;
+    node.classList.add(className);
+}
+
+function updateEstimateText(estimateEl, text, stateKey) {
+    if (!estimateEl) return;
+    const changed = estimateEl.dataset.lastText !== undefined && estimateEl.dataset.lastText !== text;
+    estimateEl.textContent = text;
+    estimateEl.dataset.state = stateKey;
+    estimateEl.dataset.lastText = text;
+    if (changed) triggerAnimationClass(estimateEl, 'repo-gen-meta-flash');
+}
+
+function buildBootstrapChip(label, title, active, onToggle, animatePop = false) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'repo-gen-opt' + (active ? ' repo-gen-opt-active' : '');
+    btn.className = 'repo-gen-opt' + (active ? ' repo-gen-opt-active' : '') + (animatePop ? ' repo-gen-opt-pop' : '');
     btn.title = title;
     if (active) {
         const checkWrap = document.createElement('span');
@@ -1329,10 +1351,7 @@ function paintBootstrapStatus(statusWrap, statusEl, fetchBtn, estimateEl) {
     const task = state.bootstrapTaskId ? state.tasksById.get(state.bootstrapTaskId) : null;
     if (!task) {
         setBootstrapStatus(statusWrap, statusEl, null, []);
-        if (estimateEl) {
-            estimateEl.textContent = 'Context estimate: pending';
-            estimateEl.dataset.state = 'pending';
-        }
+        updateEstimateText(estimateEl, 'Context estimate: pending', 'pending');
         fetchBtn.disabled = false;
         fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
         return;
@@ -1340,10 +1359,7 @@ function paintBootstrapStatus(statusWrap, statusEl, fetchBtn, estimateEl) {
     if (task.status === 'pending' || task.status === 'running') {
         const prefix = task.status === 'running' ? 'Scanning ' : 'Waiting for ';
         setBootstrapStatus(statusWrap, statusEl, 'busy', [prefix, makeMetaSpan(task.repo_name), '...']);
-        if (estimateEl) {
-            estimateEl.textContent = 'Context estimate: scanning...';
-            estimateEl.dataset.state = 'busy';
-        }
+        updateEstimateText(estimateEl, 'Context estimate: scanning...', 'busy');
         fetchBtn.disabled = true;
         fetchBtn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Fetching...</span>';
         return;
@@ -1360,18 +1376,14 @@ function paintBootstrapStatus(statusWrap, statusEl, fetchBtn, estimateEl) {
         hint.className = 'repo-gen-status-hint';
         hint.textContent = ' · type your request below';
         setBootstrapStatus(statusWrap, statusEl, 'ok', ['Loaded ', makeMetaSpan(metaText), hint]);
-        if (estimateEl) {
-            estimateEl.textContent = count !== null
-                ? `Context estimate: ${count.toLocaleString()} files`
-                : 'Context estimate: ready';
-            estimateEl.dataset.state = 'ok';
-        }
+        updateEstimateText(
+            estimateEl,
+            count !== null ? `Context estimate: ${count.toLocaleString()} files` : 'Context estimate: ready',
+            'ok'
+        );
     } else {
         setBootstrapStatus(statusWrap, statusEl, 'error', [task.error || task.message || 'Failed to fetch file tree']);
-        if (estimateEl) {
-            estimateEl.textContent = 'Context estimate: unavailable';
-            estimateEl.dataset.state = 'error';
-        }
+        updateEstimateText(estimateEl, 'Context estimate: unavailable', 'error');
     }
 }
 
@@ -1385,10 +1397,11 @@ export function createRepoChatGeneratorElement() {
     if (!selected) return null;
 
     const card = document.createElement('div');
-    card.className = 'repo-gen-card';
+    card.className = 'repo-gen-inline';
 
     const headRow = document.createElement('div');
     headRow.className = 'repo-gen-head-row';
+    applyStagger(headRow, 0);
 
     const head = document.createElement('div');
     head.className = 'repo-gen-head';
@@ -1402,10 +1415,12 @@ export function createRepoChatGeneratorElement() {
 
     const desc = document.createElement('p');
     desc.className = 'repo-gen-desc';
-    desc.textContent = 'Configure and generate repository context.';
+    desc.textContent = 'Configure and generate repository context, or just type below.';
+    applyStagger(desc, 40);
 
     const fields = document.createElement('div');
     fields.className = 'repo-gen-fields';
+    applyStagger(fields, 80);
 
     const duplicateRepos = getDuplicateRepoNames(state.agents);
     const repoOptions = state.agents.map(agent => ({
@@ -1528,15 +1543,19 @@ export function createRepoChatGeneratorElement() {
 
     const dividerTop = document.createElement('div');
     dividerTop.className = 'repo-gen-divider';
+    applyStagger(dividerTop, 120);
 
     const sectionsWrap = document.createElement('div');
     sectionsWrap.className = 'repo-gen-sections';
+    applyStagger(sectionsWrap, 150);
 
     const dividerBottom = document.createElement('div');
     dividerBottom.className = 'repo-gen-divider';
+    applyStagger(dividerBottom, 200);
 
     const footerMeta = document.createElement('div');
     footerMeta.className = 'repo-gen-footer';
+    applyStagger(footerMeta, 230);
 
     const enabledCountEl = document.createElement('span');
     enabledCountEl.className = 'repo-gen-footer-meta';
@@ -1545,6 +1564,7 @@ export function createRepoChatGeneratorElement() {
     estimateEl.className = 'repo-gen-footer-meta';
     estimateEl.textContent = 'Context estimate: pending';
     estimateEl.dataset.state = 'pending';
+    estimateEl.dataset.lastText = 'Context estimate: pending';
 
     footerMeta.append(enabledCountEl, estimateEl);
 
@@ -1558,13 +1578,18 @@ export function createRepoChatGeneratorElement() {
     fetchBtn.type = 'button';
     fetchBtn.className = 'repo-gen-fetch-btn repo-gen-fetch-btn-full';
     fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
+    applyStagger(fetchBtn, 270);
+
+    let lastToggledKey = null;
+    let prevEnabledCount = null;
 
     const makeChip = (def) => buildBootstrapChip(def.label, def.title, def.val, (next) => {
+        lastToggledKey = def.key;
         state.bootstrapOptions[def.key] = next;
         if (def.key === 'multi_work' && next) state.bootstrapOptions.divide = false;
         if (def.key === 'divide' && next) state.bootstrapOptions.multi_work = false;
         renderOpts();
-    });
+    }, def.key === lastToggledKey);
 
     const renderSection = (labelText, defs) => {
         const section = document.createElement('div');
@@ -1598,8 +1623,13 @@ export function createRepoChatGeneratorElement() {
                 { key: 'multi_work', label: 'Multi Work', title: 'Plan parallel branched work items as a MULTI_WORK payload', val: eff.multi_work },
             ])
         );
+        lastToggledKey = null;
         const enabledCount = countEnabledBootstrapOptions(eff);
         enabledCountEl.textContent = `${enabledCount} ${enabledCount === 1 ? 'option' : 'options'} enabled`;
+        if (prevEnabledCount !== null && prevEnabledCount !== enabledCount) {
+            triggerAnimationClass(enabledCountEl, 'repo-gen-count-bump');
+        }
+        prevEnabledCount = enabledCount;
         refreshIcons(sectionsWrap);
     };
 
@@ -1630,8 +1660,7 @@ export function createRepoChatGeneratorElement() {
         actionPromise.catch(err => {
             console.error('Failed to fetch file tree', err);
             setBootstrapStatus(statusWrap, statusEl, 'error', [err.message || 'Failed to fetch file tree']);
-            estimateEl.textContent = 'Context estimate: unavailable';
-            estimateEl.dataset.state = 'error';
+            updateEstimateText(estimateEl, 'Context estimate: unavailable', 'error');
             fetchBtn.disabled = false;
             fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
             refreshIcons(card);

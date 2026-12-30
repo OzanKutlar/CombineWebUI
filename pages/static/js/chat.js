@@ -102,13 +102,18 @@ export function renderChat(preserveScroll = false) {
 
     if (history.length === 0) {
         const empty = document.createElement('div');
-        empty.className = 'flex flex-col items-center justify-center h-full text-gb-bgLight3 gap-4 mt-10 px-4 w-full max-w-2xl animate-fade-in-up';
         if (isSubChat(active)) {
+            empty.className = 'flex flex-col items-center justify-center h-full text-gb-bgLight3 gap-4 mt-10 px-4 w-full max-w-2xl animate-fade-in-up';
             empty.appendChild(buildSubChatEmptyState(active));
         } else {
-            empty.innerHTML = '<i data-lucide="message-square-dashed" class="w-16 h-16 opacity-50"></i><p class="font-medium text-gb-fgDark">No chat history. Start a conversation below.</p>';
             const repoGen = createRepoChatGeneratorElement();
-            if (repoGen) empty.appendChild(repoGen);
+            if (repoGen) {
+                empty.className = 'repo-gen-empty-shell my-auto w-full max-w-[580px] px-2 py-4 flex flex-col items-stretch';
+                empty.appendChild(repoGen);
+            } else {
+                empty.className = 'flex flex-col items-center justify-center h-full text-gb-bgLight3 gap-4 mt-10 px-4 w-full max-w-2xl animate-fade-in-up';
+                empty.innerHTML = '<i data-lucide="message-square-dashed" class="w-16 h-16 opacity-50"></i><p class="font-medium text-gb-fgDark">No chat history. Start a conversation below.</p>';
+            }
         }
         chatContainer.appendChild(empty);
     } else {
