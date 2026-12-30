@@ -31,6 +31,7 @@ const state = {
     bootstrapTaskId: null,
     selectedBootstrapAgentId: '',
     selectedBootstrapBranch: '',
+    selectedBootstrapWorktree: '',
     bootstrapNewBranchMode: false,
     bootstrapNewBranchName: '',
     bootstrapOptions: {
@@ -1122,17 +1123,174 @@ export async function requestRepoBootstrap(agent, options, cfg) {
     }
 }
 
+const BOOTSTRAP_OPTION_KEYS = ['cli', 'xml', 'function_map', 'prune', 'diff', 'divide', 'multi_work'];
+
+const GITHUB_MARK_SVG = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>';
+
+function pathBaseName(filePath) {
+    if (typeof filePath !== 'string') return '';
+    const trimmed = filePath.trim().replace(/[\\/]+$/, '');
+    if (!trimmed) return '';
+    const parts = trimmed.split(/[\\/]+/);
+    return parts[parts.length - 1] || trimmed;
+}
+
+function normalizePathKey(filePath) {
+    if (typeof filePath !== 'string') return '';
+    return filePath.trim().replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
+}
+
+function getDuplicateRepoNames(agents) {
+    const counts = new Map();
+    (agents || []).forEach(agent => {
+        const key = String((agent && agent.repo_name) || '').trim().toLowerCase();
+        if (!key) return;
+        counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    const duplicates = new Set();
+    counts.forEach((count, key) => {
+        if (count > 1) duplicates.add(key);
+    });
+    return duplicates;
+}
+
+function formatRepoDisplayLabel(agent, duplicateRepoNames) {
+    const name = (agent && agent.repo_name) || 'workspace';
+    const key = name.trim().toLowerCase();
+    if (duplicateRepoNames && duplicateRepoNames.has(key) && agent && agent.id) {
+        return `${name} [${agent.id.slice(-4)}]`;
+    }
+    return name;
+}
+
+function resolveBranchOptions(agent) {
+    if (!agent) return [];
+    const seen = new Set();
+    const list = [];
+    const addBranch = (name) => {
+        const clean = typeof name === 'string' ? name.trim() : '';
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        list.push(clean);
+    };
+    if (Array.isArray(agent.branches)) agent.branches.forEach(addBranch);
+    addBranch(agent.branch);
+    return list;
+}
+
+function resolveWorktreeOptions(agent) {
+    if (!agent) return [];
+    const seen = new Set();
+    const list = [];
+    const rawWorktrees = Array.isArray(agent.worktrees) ? agent.worktrees : [];
+    rawWorktrees.forEach(wt => {
+        if (!wt || typeof wt !== 'object') return;
+        const wtPath = typeof wt.path === 'string' ? wt.path.trim() : '';
+        const key = normalizePathKey(wtPath);
+        if (!wtPath || seen.has(key)) return;
+        seen.add(key);
+        const wtBranch = typeof wt.branch === 'string' ? wt.branch.trim() : '';
+        const folder = pathBaseName(wtPath);
+        list.push({
+            path: wtPath,
+            branch: wtBranch,
+            label: wtBranch ? `${folder} · ${wtBranch}` : folder,
+        });
+    });
+    if (list.length === 0) {
+        const fallbackPath = typeof agent.root_dir === 'string' ? agent.root_dir.trim() : '';
+        const fallbackLabel = pathBaseName(fallbackPath) || agent.repo_name || 'default';
+        list.push({
+            path: fallbackPath,
+            branch: typeof agent.branch === 'string' ? agent.branch.trim() : '',
+            label: fallbackLabel,
+        });
+    }
+    return list;
+}
+
+function countEnabledBootstrapOptions(eff) {
+    if (!eff || typeof eff !== 'object') return 0;
+    let count = 0;
+    BOOTSTRAP_OPTION_KEYS.forEach(key => {
+        if (eff[key]) count += 1;
+    });
+    return count;
+}
+
+function buildSelectField(cfg) {
+    const field = document.createElement('div');
+    field.className = 'repo-gen-field';
+
+    const labelRow = document.createElement('div');
+    labelRow.className = 'repo-gen-label-row';
+    const label = document.createElement('label');
+    label.className = 'repo-gen-label';
+    label.textContent = cfg.label;
+    labelRow.appendChild(label);
+    if (cfg.labelExtra) labelRow.appendChild(cfg.labelExtra);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'repo-gen-select-wrap' + (cfg.large ? ' repo-gen-select-wrap-lg' : '');
+
+    const select = document.createElement('select');
+    select.className = 'repo-gen-select' + ((cfg.leadingSvg || cfg.leadingIcon) ? ' repo-gen-select-has-icon' : '');
+    select.setAttribute('aria-label', cfg.ariaLabel || cfg.label);
+    if (cfg.title) select.title = cfg.title;
+    select.disabled = Boolean(cfg.disabled);
+    (cfg.options || []).forEach(item => {
+        const opt = document.createElement('option');
+        opt.value = item.value;
+        opt.textContent = item.label;
+        opt.selected = item.value === cfg.value;
+        select.appendChild(opt);
+    });
+    if (typeof cfg.onChange === 'function') {
+        select.onchange = () => cfg.onChange(select.value);
+    }
+
+    if (cfg.leadingSvg || cfg.leadingIcon) {
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'repo-gen-select-icon';
+        iconWrap.setAttribute('aria-hidden', 'true');
+        if (cfg.leadingSvg) {
+            iconWrap.innerHTML = cfg.leadingSvg;
+        } else {
+            const icon = document.createElement('i');
+            icon.setAttribute('data-lucide', cfg.leadingIcon);
+            iconWrap.appendChild(icon);
+        }
+        wrap.appendChild(iconWrap);
+    }
+
+    const chevron = document.createElement('span');
+    chevron.className = 'repo-gen-select-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    chevron.innerHTML = '<i data-lucide="chevron-down"></i>';
+
+    wrap.append(select, chevron);
+    field.append(labelRow, wrap);
+    return { field, select };
+}
+
 function buildBootstrapChip(label, title, active, onToggle) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'repo-gen-opt' + (active ? ' repo-gen-opt-active' : '');
     btn.title = title;
     if (active) {
+        const checkWrap = document.createElement('span');
+        checkWrap.className = 'repo-gen-opt-check';
+        checkWrap.setAttribute('aria-hidden', 'true');
         const check = document.createElement('i');
         check.setAttribute('data-lucide', 'check');
-        check.className = 'repo-gen-opt-icon';
-        check.setAttribute('aria-hidden', 'true');
-        btn.appendChild(check);
+        checkWrap.appendChild(check);
+        btn.appendChild(checkWrap);
+    } else {
+        const dot = document.createElement('span');
+        dot.className = 'repo-gen-opt-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        btn.appendChild(dot);
     }
     const text = document.createElement('span');
     text.textContent = label;
@@ -1167,10 +1325,14 @@ function setBootstrapStatus(statusWrap, statusEl, variant, nodes) {
     statusEl.replaceChildren(dot, text);
 }
 
-function paintBootstrapStatus(statusWrap, statusEl, fetchBtn) {
+function paintBootstrapStatus(statusWrap, statusEl, fetchBtn, estimateEl) {
     const task = state.bootstrapTaskId ? state.tasksById.get(state.bootstrapTaskId) : null;
     if (!task) {
         setBootstrapStatus(statusWrap, statusEl, null, []);
+        if (estimateEl) {
+            estimateEl.textContent = 'Context estimate: pending';
+            estimateEl.dataset.state = 'pending';
+        }
         fetchBtn.disabled = false;
         fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
         return;
@@ -1178,6 +1340,10 @@ function paintBootstrapStatus(statusWrap, statusEl, fetchBtn) {
     if (task.status === 'pending' || task.status === 'running') {
         const prefix = task.status === 'running' ? 'Scanning ' : 'Waiting for ';
         setBootstrapStatus(statusWrap, statusEl, 'busy', [prefix, makeMetaSpan(task.repo_name), '...']);
+        if (estimateEl) {
+            estimateEl.textContent = 'Context estimate: scanning...';
+            estimateEl.dataset.state = 'busy';
+        }
         fetchBtn.disabled = true;
         fetchBtn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Fetching...</span>';
         return;
@@ -1194,8 +1360,18 @@ function paintBootstrapStatus(statusWrap, statusEl, fetchBtn) {
         hint.className = 'repo-gen-status-hint';
         hint.textContent = ' · type your request below';
         setBootstrapStatus(statusWrap, statusEl, 'ok', ['Loaded ', makeMetaSpan(metaText), hint]);
+        if (estimateEl) {
+            estimateEl.textContent = count !== null
+                ? `Context estimate: ${count.toLocaleString()} files`
+                : 'Context estimate: ready';
+            estimateEl.dataset.state = 'ok';
+        }
     } else {
         setBootstrapStatus(statusWrap, statusEl, 'error', [task.error || task.message || 'Failed to fetch file tree']);
+        if (estimateEl) {
+            estimateEl.textContent = 'Context estimate: unavailable';
+            estimateEl.dataset.state = 'error';
+        }
     }
 }
 
@@ -1211,96 +1387,177 @@ export function createRepoChatGeneratorElement() {
     const card = document.createElement('div');
     card.className = 'repo-gen-card';
 
+    const headRow = document.createElement('div');
+    headRow.className = 'repo-gen-head-row';
+
     const head = document.createElement('div');
     head.className = 'repo-gen-head';
-    head.innerHTML = '<i data-lucide="folder-git-2" class="w-4 h-4 text-gb-greenAccent"></i><span>Start from Repo</span>';
+    head.innerHTML = '<i data-lucide="folder-git-2" class="repo-gen-head-icon"></i><span>Start from Repo</span>';
+
+    const connectedBadge = document.createElement('span');
+    connectedBadge.className = 'repo-gen-connected-badge';
+    connectedBadge.innerHTML = '<span class="repo-gen-connected-check" aria-hidden="true"><i data-lucide="check"></i></span><span>Connected</span>';
+
+    headRow.append(head, connectedBadge);
 
     const desc = document.createElement('p');
     desc.className = 'repo-gen-desc';
-    desc.textContent = 'Select a connected repository (and optional branch worktree) to fetch its AST map + system instructions.';
+    desc.textContent = 'Configure and generate repository context.';
 
-    const row = document.createElement('div');
-    row.className = 'repo-gen-controls';
+    const fields = document.createElement('div');
+    fields.className = 'repo-gen-fields';
 
-    const select = document.createElement('select');
-    select.className = 'form-input repo-gen-select flex-1 min-w-0';
-    select.setAttribute('aria-label', 'Select connected repository');
-    state.agents.forEach(agent => {
-        const opt = document.createElement('option');
-        opt.value = agent.id;
-        opt.textContent = formatAgentShortLabel(agent);
-        opt.selected = agent.id === selected.id;
-        select.appendChild(opt);
+    const duplicateRepos = getDuplicateRepoNames(state.agents);
+    const repoOptions = state.agents.map(agent => ({
+        value: agent.id,
+        label: formatRepoDisplayLabel(agent, duplicateRepos),
+    }));
+    const repoField = buildSelectField({
+        label: 'Repository',
+        ariaLabel: 'Select connected repository',
+        leadingSvg: GITHUB_MARK_SVG,
+        options: repoOptions,
+        value: selected.id,
+        large: true,
+        title: selected.root_dir || selected.repo_name,
+        onChange: (nextId) => {
+            state.selectedBootstrapAgentId = nextId;
+            const next = resolveBootstrapAgent();
+            state.selectedBootstrapBranch = (next && next.branch) || '';
+            state.selectedBootstrapWorktree = (next && next.root_dir) || '';
+            state.bootstrapNewBranchMode = false;
+            repoField.select.title = (next && (next.root_dir || next.repo_name)) || '';
+            renderBranchAndWorktree();
+            renderOpts();
+        },
     });
 
-    const fetchBtn = document.createElement('button');
-    fetchBtn.type = 'button';
-    fetchBtn.className = 'repo-gen-fetch-btn';
-    fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
-
-    row.append(select, fetchBtn);
+    const branchGrid = document.createElement('div');
+    branchGrid.className = 'repo-gen-field-grid';
 
     const branchHost = document.createElement('div');
     branchHost.className = 'repo-gen-branch-host';
 
-    const renderBranchRow = () => {
-        branchHost.innerHTML = '';
+    const renderBranchAndWorktree = () => {
+        branchGrid.replaceChildren();
+        branchHost.replaceChildren();
         const current = resolveBootstrapAgent();
-        if (!current || !current.multi_work) return;
+        if (!current) return;
 
-        const brRow = document.createElement('div');
-        brRow.className = 'flex items-center gap-2 flex-wrap';
-
-        const brSelect = document.createElement('select');
-        brSelect.className = 'form-input repo-gen-select flex-1 min-w-[160px]';
-        brSelect.setAttribute('aria-label', 'Select branch');
-        const branches = Array.isArray(current.branches) && current.branches.length > 0
-            ? current.branches
-            : (current.branch ? [current.branch] : []);
+        const branches = resolveBranchOptions(current);
         if (!state.selectedBootstrapBranch || !branches.includes(state.selectedBootstrapBranch)) {
             state.selectedBootstrapBranch = current.branch || branches[0] || '';
         }
-        branches.forEach(b => {
-            const opt = document.createElement('option');
-            opt.value = b;
-            opt.textContent = b === current.branch ? `${b} (active)` : b;
-            opt.selected = b === state.selectedBootstrapBranch;
-            brSelect.appendChild(opt);
+
+        const worktrees = resolveWorktreeOptions(current);
+        const hasSelectedWorktree = worktrees.some(wt => wt.path === state.selectedBootstrapWorktree);
+        if (!hasSelectedWorktree) {
+            const byBranch = worktrees.find(wt => wt.branch && wt.branch === state.selectedBootstrapBranch);
+            const byRoot = worktrees.find(wt => normalizePathKey(wt.path) === normalizePathKey(current.root_dir));
+            state.selectedBootstrapWorktree = (byBranch || byRoot || worktrees[0]).path;
+        }
+
+        let newToggle = null;
+        if (current.multi_work) {
+            newToggle = document.createElement('button');
+            newToggle.type = 'button';
+            newToggle.className = 'repo-gen-new-branch-btn' + (state.bootstrapNewBranchMode ? ' repo-gen-new-branch-btn-active' : '');
+            newToggle.textContent = '+ New Branch';
+            newToggle.title = 'Create an isolated git worktree branch on this repo';
+            newToggle.setAttribute('aria-pressed', state.bootstrapNewBranchMode ? 'true' : 'false');
+            newToggle.onclick = () => {
+                state.bootstrapNewBranchMode = !state.bootstrapNewBranchMode;
+                renderBranchAndWorktree();
+            };
+        }
+
+        const branchField = buildSelectField({
+            label: 'Branch',
+            ariaLabel: 'Select branch',
+            leadingIcon: 'git-branch',
+            options: branches.length > 0
+                ? branches.map(b => ({ value: b, label: b }))
+                : [{ value: '', label: 'main' }],
+            value: state.selectedBootstrapBranch,
+            disabled: state.bootstrapNewBranchMode || branches.length <= 1,
+            labelExtra: newToggle,
+            onChange: (nextBranch) => {
+                state.selectedBootstrapBranch = nextBranch;
+                const matchWt = worktrees.find(wt => wt.branch && wt.branch === nextBranch);
+                if (matchWt) {
+                    state.selectedBootstrapWorktree = matchWt.path;
+                }
+                renderBranchAndWorktree();
+            },
         });
-        brSelect.disabled = state.bootstrapNewBranchMode;
-        brSelect.onchange = () => { state.selectedBootstrapBranch = brSelect.value; };
 
-        const newToggle = buildBootstrapChip('+ New Branch', 'Create an isolated git worktree branch on this repo', state.bootstrapNewBranchMode, (next) => {
-            state.bootstrapNewBranchMode = next;
-            renderBranchRow();
+        const activeWorktree = worktrees.find(wt => wt.path === state.selectedBootstrapWorktree) || worktrees[0];
+        const worktreeField = buildSelectField({
+            label: 'Worktree',
+            ariaLabel: 'Select worktree',
+            options: worktrees.map(wt => ({ value: wt.path, label: wt.label })),
+            value: activeWorktree ? activeWorktree.path : '',
+            title: activeWorktree ? activeWorktree.path : '',
+            disabled: state.bootstrapNewBranchMode || worktrees.length <= 1,
+            onChange: (nextPath) => {
+                state.selectedBootstrapWorktree = nextPath;
+                const matchWt = worktrees.find(wt => wt.path === nextPath);
+                if (matchWt && matchWt.branch && branches.includes(matchWt.branch)) {
+                    state.selectedBootstrapBranch = matchWt.branch;
+                }
+                renderBranchAndWorktree();
+            },
         });
 
-        brRow.append(brSelect, newToggle);
-        branchHost.appendChild(brRow);
+        branchGrid.append(branchField.field, worktreeField.field);
 
-        if (state.bootstrapNewBranchMode) {
+        if (current.multi_work && state.bootstrapNewBranchMode) {
             const newInput = document.createElement('input');
             newInput.type = 'text';
-            newInput.className = 'form-input repo-gen-select';
+            newInput.className = 'repo-gen-text-input';
             newInput.placeholder = 'New branch name (e.g. mw/refactor-auth)';
             newInput.value = state.bootstrapNewBranchName;
+            newInput.setAttribute('aria-label', 'New branch name');
             newInput.oninput = () => { state.bootstrapNewBranchName = newInput.value; };
             branchHost.appendChild(newInput);
         }
-        refreshIcons(branchHost);
+        refreshIcons(branchGrid);
     };
 
-    select.onchange = () => {
-        state.selectedBootstrapAgentId = select.value;
-        const next = resolveBootstrapAgent();
-        state.selectedBootstrapBranch = (next && next.branch) || '';
-        state.bootstrapNewBranchMode = false;
-        renderBranchRow();
-        renderOpts();
-    };
+    fields.append(repoField.field, branchGrid, branchHost);
 
-    const optsRow = document.createElement('div');
-    optsRow.className = 'repo-gen-opts';
+    const dividerTop = document.createElement('div');
+    dividerTop.className = 'repo-gen-divider';
+
+    const sectionsWrap = document.createElement('div');
+    sectionsWrap.className = 'repo-gen-sections';
+
+    const dividerBottom = document.createElement('div');
+    dividerBottom.className = 'repo-gen-divider';
+
+    const footerMeta = document.createElement('div');
+    footerMeta.className = 'repo-gen-footer';
+
+    const enabledCountEl = document.createElement('span');
+    enabledCountEl.className = 'repo-gen-footer-meta';
+
+    const estimateEl = document.createElement('span');
+    estimateEl.className = 'repo-gen-footer-meta';
+    estimateEl.textContent = 'Context estimate: pending';
+    estimateEl.dataset.state = 'pending';
+
+    footerMeta.append(enabledCountEl, estimateEl);
+
+    const statusWrap = document.createElement('div');
+    statusWrap.className = 'repo-gen-status-wrap repo-gen-hidden';
+    const statusEl = document.createElement('div');
+    statusEl.className = 'repo-gen-status';
+    statusWrap.appendChild(statusEl);
+
+    const fetchBtn = document.createElement('button');
+    fetchBtn.type = 'button';
+    fetchBtn.className = 'repo-gen-fetch-btn repo-gen-fetch-btn-full';
+    fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
 
     const makeChip = (def) => buildBootstrapChip(def.label, def.title, def.val, (next) => {
         state.bootstrapOptions[def.key] = next;
@@ -1309,39 +1566,48 @@ export function createRepoChatGeneratorElement() {
         renderOpts();
     });
 
+    const renderSection = (labelText, defs) => {
+        const section = document.createElement('div');
+        section.className = 'repo-gen-section';
+        const label = document.createElement('div');
+        label.className = 'repo-gen-section-label';
+        label.textContent = labelText;
+        const opts = document.createElement('div');
+        opts.className = 'repo-gen-opts';
+        defs.forEach(def => opts.appendChild(makeChip(def)));
+        section.append(label, opts);
+        return section;
+    };
+
     const renderOpts = () => {
         const current = resolveBootstrapAgent();
         const eff = effectiveBootstrapOptions(current, null);
-        optsRow.replaceChildren();
-        const coreDefs = [
-            { key: 'cli', label: 'CLI Mode', title: 'Allow the AI to emit CLI command actions', val: eff.cli },
-            { key: 'xml', label: 'XML', title: 'Request XML payloads instead of JSON', val: eff.xml },
-            { key: 'function_map', label: 'Function Map', title: 'Include AST function/class signatures (slower on large repos)', val: eff.function_map },
-            { key: 'prune', label: 'Prune', title: 'Include context pruning instructions', val: eff.prune },
-            { key: 'diff', label: 'Git/TFS Diff', title: 'Include current uncommitted diff', val: eff.diff },
-        ];
-        const modeDefs = [
-            { key: 'divide', label: 'Divide Tasks', title: 'Plan and split a large request into a TASK payload for Sub-Chats', val: eff.divide },
-            { key: 'multi_work', label: 'Multi Work', title: 'Plan parallel branched work items as a MULTI_WORK payload', val: eff.multi_work },
-        ];
-        coreDefs.forEach(def => optsRow.appendChild(makeChip(def)));
-        const modeGroup = document.createElement('div');
-        modeGroup.className = 'repo-gen-opt-group';
-        modeDefs.forEach(def => modeGroup.appendChild(makeChip(def)));
-        optsRow.appendChild(modeGroup);
-        refreshIcons(optsRow);
+        sectionsWrap.replaceChildren();
+        sectionsWrap.append(
+            renderSection('Output format', [
+                { key: 'cli', label: 'CLI Mode', title: 'Allow the AI to emit CLI command actions', val: eff.cli },
+                { key: 'xml', label: 'XML', title: 'Request XML payloads instead of JSON', val: eff.xml },
+            ]),
+            renderSection('Context processing', [
+                { key: 'function_map', label: 'Function Map', title: 'Include AST function/class signatures (slower on large repos)', val: eff.function_map },
+                { key: 'prune', label: 'Prune', title: 'Include context pruning instructions', val: eff.prune },
+                { key: 'diff', label: 'Git/TFS Diff', title: 'Include current uncommitted diff', val: eff.diff },
+            ]),
+            renderSection('Task execution', [
+                { key: 'divide', label: 'Divide Tasks', title: 'Plan and split a large request into a TASK payload for Sub-Chats', val: eff.divide },
+                { key: 'multi_work', label: 'Multi Work', title: 'Plan parallel branched work items as a MULTI_WORK payload', val: eff.multi_work },
+            ])
+        );
+        const enabledCount = countEnabledBootstrapOptions(eff);
+        enabledCountEl.textContent = `${enabledCount} ${enabledCount === 1 ? 'option' : 'options'} enabled`;
+        refreshIcons(sectionsWrap);
     };
-    renderBranchRow();
+
+    renderBranchAndWorktree();
     renderOpts();
 
-    const statusWrap = document.createElement('div');
-    statusWrap.className = 'repo-gen-status-wrap repo-gen-hidden';
-    const statusEl = document.createElement('div');
-    statusEl.className = 'repo-gen-status';
-    statusWrap.appendChild(statusEl);
-
     const syncStatus = () => {
-        paintBootstrapStatus(statusWrap, statusEl, fetchBtn);
+        paintBootstrapStatus(statusWrap, statusEl, fetchBtn, estimateEl);
         refreshIcons(card);
     };
 
@@ -1364,6 +1630,8 @@ export function createRepoChatGeneratorElement() {
         actionPromise.catch(err => {
             console.error('Failed to fetch file tree', err);
             setBootstrapStatus(statusWrap, statusEl, 'error', [err.message || 'Failed to fetch file tree']);
+            estimateEl.textContent = 'Context estimate: unavailable';
+            estimateEl.dataset.state = 'error';
             fetchBtn.disabled = false;
             fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
             refreshIcons(card);
@@ -1379,7 +1647,7 @@ export function createRepoChatGeneratorElement() {
     };
     window.addEventListener(AGENT_TASK_EVENT, onTaskEvent);
 
-    card.append(head, desc, row, branchHost, optsRow, statusWrap);
+    card.append(headRow, desc, fields, dividerTop, sectionsWrap, dividerBottom, footerMeta, statusWrap, fetchBtn);
     syncStatus();
     return card;
 }
