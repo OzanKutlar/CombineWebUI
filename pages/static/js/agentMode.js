@@ -1127,24 +1127,57 @@ function buildBootstrapChip(label, title, active, onToggle) {
     btn.type = 'button';
     btn.className = 'repo-gen-opt' + (active ? ' repo-gen-opt-active' : '');
     btn.title = title;
-    btn.textContent = label;
+    if (active) {
+        const check = document.createElement('i');
+        check.setAttribute('data-lucide', 'check');
+        check.className = 'repo-gen-opt-icon';
+        check.setAttribute('aria-hidden', 'true');
+        btn.appendChild(check);
+    }
+    const text = document.createElement('span');
+    text.textContent = label;
+    btn.appendChild(text);
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     btn.onclick = () => onToggle(!active);
     return btn;
 }
 
-function paintBootstrapStatus(statusEl, fetchBtn) {
+function makeMetaSpan(value) {
+    const span = document.createElement('span');
+    span.className = 'repo-gen-meta';
+    span.textContent = value;
+    return span;
+}
+
+function setBootstrapStatus(statusWrap, statusEl, variant, nodes) {
+    if (!variant) {
+        statusWrap.className = 'repo-gen-status-wrap repo-gen-hidden';
+        statusEl.className = 'repo-gen-status';
+        statusEl.replaceChildren();
+        return;
+    }
+    statusWrap.className = 'repo-gen-status-wrap';
+    statusEl.className = `repo-gen-status repo-gen-status-${variant}`;
+    const dot = document.createElement('span');
+    dot.className = 'repo-gen-status-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('span');
+    text.className = 'repo-gen-status-text';
+    text.append(...nodes);
+    statusEl.replaceChildren(dot, text);
+}
+
+function paintBootstrapStatus(statusWrap, statusEl, fetchBtn) {
     const task = state.bootstrapTaskId ? state.tasksById.get(state.bootstrapTaskId) : null;
     if (!task) {
-        statusEl.textContent = '';
-        statusEl.className = 'text-xs font-mono text-gb-fgDark hidden';
+        setBootstrapStatus(statusWrap, statusEl, null, []);
         fetchBtn.disabled = false;
         fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
         return;
     }
     if (task.status === 'pending' || task.status === 'running') {
-        statusEl.textContent = task.status === 'running' ? `Scanning ${task.repo_name}...` : `Waiting for ${task.repo_name}...`;
-        statusEl.className = 'text-xs font-mono text-gb-aquaAccent';
+        const prefix = task.status === 'running' ? 'Scanning ' : 'Waiting for ';
+        setBootstrapStatus(statusWrap, statusEl, 'busy', [prefix, makeMetaSpan(task.repo_name), '...']);
         fetchBtn.disabled = true;
         fetchBtn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Fetching...</span>';
         return;
@@ -1154,13 +1187,15 @@ function paintBootstrapStatus(statusEl, fetchBtn) {
     if (task.status === 'completed') {
         const count = task.summary && typeof task.summary.files_count === 'number' ? task.summary.files_count : null;
         const branch = task.summary && task.summary.branch ? ` @ ${task.summary.branch}` : '';
-        statusEl.textContent = count !== null
-            ? `Loaded ${task.repo_name}${branch} (${count.toLocaleString()} files) · type your request below`
-            : `Loaded ${task.repo_name}${branch} · type your request below`;
-        statusEl.className = 'text-xs font-mono text-gb-greenAccent';
+        const metaText = count !== null
+            ? `${task.repo_name}${branch} (${count.toLocaleString()} files)`
+            : `${task.repo_name}${branch}`;
+        const hint = document.createElement('span');
+        hint.className = 'repo-gen-status-hint';
+        hint.textContent = ' · type your request below';
+        setBootstrapStatus(statusWrap, statusEl, 'ok', ['Loaded ', makeMetaSpan(metaText), hint]);
     } else {
-        statusEl.textContent = task.error || task.message || 'Failed to fetch file tree';
-        statusEl.className = 'text-xs font-mono text-gb-redAccent';
+        setBootstrapStatus(statusWrap, statusEl, 'error', [task.error || task.message || 'Failed to fetch file tree']);
     }
 }
 
@@ -1177,18 +1212,18 @@ export function createRepoChatGeneratorElement() {
     card.className = 'repo-gen-card';
 
     const head = document.createElement('div');
-    head.className = 'flex items-center gap-2 text-sm font-bold text-gb-fgLightest';
+    head.className = 'repo-gen-head';
     head.innerHTML = '<i data-lucide="folder-git-2" class="w-4 h-4 text-gb-greenAccent"></i><span>Start from Repo</span>';
 
     const desc = document.createElement('p');
-    desc.className = 'text-xs text-gb-fgDark leading-relaxed';
+    desc.className = 'repo-gen-desc';
     desc.textContent = 'Select a connected repository (and optional branch worktree) to fetch its AST map + system instructions.';
 
     const row = document.createElement('div');
-    row.className = 'flex flex-col sm:flex-row gap-2';
+    row.className = 'repo-gen-controls';
 
     const select = document.createElement('select');
-    select.className = 'form-input font-mono text-xs flex-1 min-w-0';
+    select.className = 'form-input repo-gen-select flex-1 min-w-0';
     select.setAttribute('aria-label', 'Select connected repository');
     state.agents.forEach(agent => {
         const opt = document.createElement('option');
@@ -1206,7 +1241,7 @@ export function createRepoChatGeneratorElement() {
     row.append(select, fetchBtn);
 
     const branchHost = document.createElement('div');
-    branchHost.className = 'flex flex-col gap-2';
+    branchHost.className = 'repo-gen-branch-host';
 
     const renderBranchRow = () => {
         branchHost.innerHTML = '';
@@ -1217,7 +1252,7 @@ export function createRepoChatGeneratorElement() {
         brRow.className = 'flex items-center gap-2 flex-wrap';
 
         const brSelect = document.createElement('select');
-        brSelect.className = 'form-input font-mono text-xs flex-1 min-w-[160px]';
+        brSelect.className = 'form-input repo-gen-select flex-1 min-w-[160px]';
         brSelect.setAttribute('aria-label', 'Select branch');
         const branches = Array.isArray(current.branches) && current.branches.length > 0
             ? current.branches
@@ -1246,12 +1281,13 @@ export function createRepoChatGeneratorElement() {
         if (state.bootstrapNewBranchMode) {
             const newInput = document.createElement('input');
             newInput.type = 'text';
-            newInput.className = 'form-input font-mono text-xs';
+            newInput.className = 'form-input repo-gen-select';
             newInput.placeholder = 'New branch name (e.g. mw/refactor-auth)';
             newInput.value = state.bootstrapNewBranchName;
             newInput.oninput = () => { state.bootstrapNewBranchName = newInput.value; };
             branchHost.appendChild(newInput);
         }
+        refreshIcons(branchHost);
     };
 
     select.onchange = () => {
@@ -1264,38 +1300,48 @@ export function createRepoChatGeneratorElement() {
     };
 
     const optsRow = document.createElement('div');
-    optsRow.className = 'flex flex-wrap items-center gap-1.5';
+    optsRow.className = 'repo-gen-opts';
+
+    const makeChip = (def) => buildBootstrapChip(def.label, def.title, def.val, (next) => {
+        state.bootstrapOptions[def.key] = next;
+        if (def.key === 'multi_work' && next) state.bootstrapOptions.divide = false;
+        if (def.key === 'divide' && next) state.bootstrapOptions.multi_work = false;
+        renderOpts();
+    });
 
     const renderOpts = () => {
         const current = resolveBootstrapAgent();
         const eff = effectiveBootstrapOptions(current, null);
-        optsRow.innerHTML = '';
-        const defs = [
+        optsRow.replaceChildren();
+        const coreDefs = [
             { key: 'cli', label: 'CLI Mode', title: 'Allow the AI to emit CLI command actions', val: eff.cli },
             { key: 'xml', label: 'XML', title: 'Request XML payloads instead of JSON', val: eff.xml },
             { key: 'function_map', label: 'Function Map', title: 'Include AST function/class signatures (slower on large repos)', val: eff.function_map },
             { key: 'prune', label: 'Prune', title: 'Include context pruning instructions', val: eff.prune },
             { key: 'diff', label: 'Git/TFS Diff', title: 'Include current uncommitted diff', val: eff.diff },
+        ];
+        const modeDefs = [
             { key: 'divide', label: 'Divide Tasks', title: 'Plan and split a large request into a TASK payload for Sub-Chats', val: eff.divide },
             { key: 'multi_work', label: 'Multi Work', title: 'Plan parallel branched work items as a MULTI_WORK payload', val: eff.multi_work },
         ];
-        defs.forEach(def => {
-            optsRow.appendChild(buildBootstrapChip(def.label, def.title, def.val, (next) => {
-                state.bootstrapOptions[def.key] = next;
-                if (def.key === 'multi_work' && next) state.bootstrapOptions.divide = false;
-                if (def.key === 'divide' && next) state.bootstrapOptions.multi_work = false;
-                renderOpts();
-            }));
-        });
+        coreDefs.forEach(def => optsRow.appendChild(makeChip(def)));
+        const modeGroup = document.createElement('div');
+        modeGroup.className = 'repo-gen-opt-group';
+        modeDefs.forEach(def => modeGroup.appendChild(makeChip(def)));
+        optsRow.appendChild(modeGroup);
+        refreshIcons(optsRow);
     };
     renderBranchRow();
     renderOpts();
 
+    const statusWrap = document.createElement('div');
+    statusWrap.className = 'repo-gen-status-wrap repo-gen-hidden';
     const statusEl = document.createElement('div');
-    statusEl.className = 'text-xs font-mono text-gb-fgDark hidden';
+    statusEl.className = 'repo-gen-status';
+    statusWrap.appendChild(statusEl);
 
     const syncStatus = () => {
-        paintBootstrapStatus(statusEl, fetchBtn);
+        paintBootstrapStatus(statusWrap, statusEl, fetchBtn);
         refreshIcons(card);
     };
 
@@ -1317,8 +1363,7 @@ export function createRepoChatGeneratorElement() {
 
         actionPromise.catch(err => {
             console.error('Failed to fetch file tree', err);
-            statusEl.textContent = err.message || 'Failed to fetch file tree';
-            statusEl.className = 'text-xs font-mono text-gb-redAccent';
+            setBootstrapStatus(statusWrap, statusEl, 'error', [err.message || 'Failed to fetch file tree']);
             fetchBtn.disabled = false;
             fetchBtn.innerHTML = '<i data-lucide="folder-tree" class="w-4 h-4"></i><span>Fetch File Tree</span>';
             refreshIcons(card);
@@ -1334,7 +1379,7 @@ export function createRepoChatGeneratorElement() {
     };
     window.addEventListener(AGENT_TASK_EVENT, onTaskEvent);
 
-    card.append(head, desc, row, branchHost, optsRow, statusEl);
+    card.append(head, desc, row, branchHost, optsRow, statusWrap);
     syncStatus();
     return card;
 }
